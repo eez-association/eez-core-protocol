@@ -196,7 +196,7 @@ abstract contract EEZBase is IEEZ {
     //  Modifiers
     // ──────────────────────────────────────────────
 
-    /// @dev Only allow the contract itself to call them, meant for "internal" that need "try/catch" pattern.
+    /// @dev Only allow the contract itself to call them, meant for internal functions that need try/catch pattern.
     modifier onlySelf() {
         if (msg.sender != address(this)) revert NotSelf();
         _;

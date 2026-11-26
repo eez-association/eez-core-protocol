@@ -176,13 +176,13 @@ contract Rollup is IRollupContract, OwnableUpgradeable {
     ///      Any other block binds `(0, blockhash)`: a past block's timestamp can't be read on-chain, so
     ///      it is taken off-chain from the header. Reverts `BlockHashUnavailable` when the hash is out of
     ///      range, and `UnsupportedBuilderData` for inputs above `uint64.max`.
+    ///      Only L1 block context is returned. The rollup's chain configuration (chain ID, system
+    ///      contracts, genesis, ...) could also be returned from this function.
     /// @param builderData L1 block selector encoded as bytes32(uint256(number)); must fit uint64.
     ///        0 = no block context (empty blob);
     ///        type(uint64).max = latest context (current timestamp + last block header).
     /// @return customData Empty bytes for zero; otherwise ABI-encoded (timestamp, blockHash).
     function getCustomData(bytes32 builderData) external view returns (bytes memory customData) {
-        // TODO: Add chain configuration here (chain ID, rollup ID, system contracts, genesis, etc.)
-        // or include it in the verification key.
         if (uint256(builderData) > type(uint64).max) revert UnsupportedBuilderData(builderData);
         uint64 blockNumber = uint64(uint256(builderData));
 

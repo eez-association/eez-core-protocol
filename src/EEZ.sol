@@ -125,14 +125,14 @@ contract EEZ is EEZBase, ExpectedL1ToL2CallTransient, VerifiedRollupsTransient {
 
     /// @notice Forward-scan position into the entry's `expectedL1ToL2Calls`. MUST be transient —
     ///         `_consumeNestedCall` / `staticCrossChainCall` read it from fresh reentrant frames.
-    ///         Advanced before a consumed row's sub-calls run: kept on success, undone by any revert,
-    ///         and carried out of a `revertNextNCalls` span by `ContextResult`.
+    ///         Advanced before a consumed row's calls run, carried out of a `revertNextNCalls` span by `ContextResult`.
     uint256 transient _lastL1ToL2CallConsumed;
 
-    /// @notice ETH held by the current entry: its rollups' opening `etherBalance`s plus inbound
-    ///         `msg.value`, less outgoing call value (subtracted before dispatch, restored if the
-    ///         call fails). Caps outgoing value mid-entry, so other rollups' funds and unaccounted
-    ///         surplus cannot be spent, and must equal the rollups' closing balances at the end.
+    /// @notice ETH the current entry can spend: the opening `etherBalance`s of its rollups, plus
+    ///         `msg.value` received, minus value sent by outgoing calls (subtracted before the call,
+    ///         added back if it fails). Outgoing value can never exceed it, so an entry cannot spend
+    ///         other rollups' ETH.
+    ///         At the end it must equal the sum of the rollups' closing balances.
     uint256 transient _entryTotalAvailableEther;
 
     // ──────────────────────────────────────────────
@@ -590,8 +590,10 @@ contract EEZ is EEZBase, ExpectedL1ToL2CallTransient, VerifiedRollupsTransient {
             // Every call SOURCE proven — the entry's direct calls + each expected call's `l2ToL1Calls`. Flat:
             // reverted frames reuse the same table.
             _validateCallSources(entry.l2ToL1Calls, verifiedRollups);
-            for (uint256 j = 0; j < entry.expectedL1ToL2Calls.length; j++) {
-                _validateCallSources(entry.expectedL1ToL2Calls[j].l2ToL1Calls, verifiedRollups);
+
+            ExpectedL1ToL2Call[] calldata expectedCalls = entry.expectedL1ToL2Calls;
+            for (uint256 j = 0; j < expectedCalls.length; j++) {
+                _validateCallSources(expectedCalls[j].l2ToL1Calls, verifiedRollups);
             }
         }
 
@@ -778,10 +780,11 @@ contract EEZ is EEZBase, ExpectedL1ToL2CallTransient, VerifiedRollupsTransient {
     }
 
     /// @notice Marks `rollupId` as verified this block and resets its queues.
-    /// @dev Runs on every verify, same-block re-verifies included: the new batch replaces this
-    ///      rollup's queues (no append); old slots stay in storage. Entries in other rollups'
-    ///      queues that update this rollup are untouched and stay consumable while their
-    ///      `currentRoot` pins match the live roots.
+    /// @dev Runs on every verify, including a second verify in the same block. The new batch
+    ///      replaces this rollup's queues instead of appending to them: old entries are not
+    ///      deleted yet, since it's more optimal to overwrote those with next entries. Entries for this rollup that
+    ///      sit in other rollups' queues are not affected; they stay usable while their
+    ///      `currentRoot` values match the live roots.
     /// @param rollupId Rollup whose queues are reset.
     function _markVerifiedBlockAndResetQueues(uint64 rollupId) internal {
         RollupVerification storage rec = verificationByRollup[rollupId];
@@ -888,14 +891,15 @@ contract EEZ is EEZBase, ExpectedL1ToL2CallTransient, VerifiedRollupsTransient {
     //  Internal execution
     // ──────────────────────────────────────────────
 
-    /// @notice Consumes the next execution entry, applies rollup updates, executes calls, and verifies rolling hash
+    /// @notice Consumes the next execution entry, applies rollup updates, executes calls, and verifies the rolling hash.
     /// @dev While a batch is mid-flight (meta hook), its transient table is the ONLY source — a miss
     ///      there does not fall back to storage. Entries are not popped; only the global
     ///      `_transientEntryIndex` advances. Because that cursor is GLOBAL (not per-rollup), the
-    ///      transient branch also requires `destinationRollupId == destRid`: the block gate passes for any rollup verified this block
-    ///      (including by an earlier batch), and `proxyEntryHash == 0` (executeL2Txs) carries no rollup
-    ///      binding of its own. Outside the transient batch, consumption is routed by the destination
-    ///      rollup to `verificationByRollup[destRid].entryQueue` with that rollup's own cursor —
+    ///      transient branch also requires `destinationRollupId == destRid`: the block gate passes for
+    ///      any rollup verified this block (including by an earlier batch), and `proxyEntryHash == 0`
+    ///      (executeL2Txs) carries no rollup binding of its own. Outside the transient batch,
+    ///      consumption is routed by the destination rollup to
+    ///      `verificationByRollup[destRid].entryQueue` with that rollup's own cursor —
     ///      there `destinationRollupId` is consistent by construction (entries are published under it).
     ///
     ///      Candidate retry: several entries can match the same call (`_entryMatches`: identity, routing
@@ -911,23 +915,28 @@ contract EEZ is EEZBase, ExpectedL1ToL2CallTransient, VerifiedRollupsTransient {
     /// @return The entry's pre-computed return data
     function _consumeAndExecuteEntry(uint64 destRid, bytes32 crossChainCallHash) internal returns (bytes memory) {
         // A batch is mid-flight: read its transient table (cursor shared by all rollups), else `destRid`'s queue.
-        bool inBatch = _transientEntriesLength != 0;
+        bool useTransientEntries = _transientEntriesLength != 0;
         RollupVerification storage rec = verificationByRollup[destRid];
-        mapping(uint256 => ExecutionEntry) storage queue = inBatch ? _transientEntries : rec.entryQueue;
-        uint256 cursor = inBatch ? _transientEntryIndex : rec.entryQueueIndex;
-        uint256 length = inBatch ? _transientEntriesLength : rec.entryQueueLength;
+
+        // Pick the entry table, its cursor and its length.
+        mapping(uint256 => ExecutionEntry) storage queue = useTransientEntries ? _transientEntries : rec.entryQueue;
+        uint256 cursor = useTransientEntries ? _transientEntryIndex : rec.entryQueueIndex;
+        uint256 length = useTransientEntries ? _transientEntriesLength : rec.entryQueueLength;
 
         // Last failed attempt's revert data; never empty once set (empty data is re-raised at once).
         bytes memory lastRevert;
         for (uint256 i = cursor; i < length; i++) {
             ExecutionEntry storage entry = queue[i];
+            // Skip entries whose call hash, destination or `currentRoot`s don't match.
             if (!_entryMatches(entry, crossChainCallHash, destRid)) continue;
 
+            // If it matches, try to execute that entry.
             try this._attemptExecuteEntry(destRid, i) {}
             catch (bytes memory reason) {
                 // Out of gas: stop rather than let the gas budget pick a later candidate.
                 if (reason.length == 0) _revertWith(reason);
-                // Wrong prediction: remember why and try the next match.
+
+                // Entry didn't execute properly: try the next match.
                 lastRevert = reason;
                 continue;
             }
@@ -935,7 +944,7 @@ contract EEZ is EEZBase, ExpectedL1ToL2CallTransient, VerifiedRollupsTransient {
             // The entry was found: deliver its saved outcome.
             bytes memory returnData = entry.returnData;
 
-            // Revert in case of success = false, otherwise return
+            // Revert in case of success == false, otherwise return.
             if (!entry.success) _revertWith(returnData);
             return returnData;
         }
@@ -947,7 +956,7 @@ contract EEZ is EEZBase, ExpectedL1ToL2CallTransient, VerifiedRollupsTransient {
 
     /// @notice Runs one queued candidate in an isolated self-call, so a revert undoes its whole state transition.
     /// @dev Never reverts with the saved `returnData` (the caller delivers it), and application reverts are
-    ///      captured by the low-level call, so a failure here comes from manager code or running out of gas.
+    ///      captured by the low-level call, so a failure here comes from EEZ or running out of gas.
     /// @param destRid Destination rollup whose queue (or the transient table) holds the candidate.
     /// @param index Candidate position in that queue.
     function _attemptExecuteEntry(uint64 destRid, uint256 index) external onlySelf {
@@ -1026,8 +1035,7 @@ contract EEZ is EEZBase, ExpectedL1ToL2CallTransient, VerifiedRollupsTransient {
         _processL2ToL1Calls(l2ToL1Calls);
 
         // A reentrant no-match folded CALL_NOT_FOUND into the rolling hash, so it surfaces here as a
-        // `RollingHashMismatch` — no separate no-match check needed. Checked before applying the updates,
-        // so a wrong candidate fails before any root or balance is written.
+        // `RollingHashMismatch` — no separate no-match check needed.
         if (_rollingHash != rollingHash) revert RollingHashMismatch();
         // No reentrant table-length check: the unified `expectedL1ToL2Calls` mixes plain-success
         // entries with static / reverted ones (content-addressed, may be unused). Completeness of
@@ -1048,7 +1056,7 @@ contract EEZ is EEZBase, ExpectedL1ToL2CallTransient, VerifiedRollupsTransient {
     /// @notice Resolves a reentrant (L1→L2) CALL against the current entry's `expectedL1ToL2Calls`.
     /// @dev Expected calls are content-addressed by `expectedL1toL2Hash == keccak256(crossChainCallHash, _rollingHash)`,
     ///      where `_rollingHash` folds every surviving prior call and nesting boundary, so it pins the
-    ///      execution point (a rolled-back frame restores an earlier key).
+    ///      execution point.
     ///      The scan walks strictly forward from `_lastL1ToL2CallConsumed`. Static expected calls can't
     ///      match here — their `crossChainCallHash` folds `isStatic = true`; the proxy routes reentrant
     ///      STATICCALLs to `staticCrossChainCall`.
@@ -1080,10 +1088,10 @@ contract EEZ is EEZBase, ExpectedL1ToL2CallTransient, VerifiedRollupsTransient {
                 continue;
             }
 
-            // The prediction checked out: deliver the saved outcome.
+            // Entry was executed correctly, deliver the saved outcome.
             if (!expectedL1ToL2Call.success) _revertWith(expectedL1ToL2Call.returnData);
-            // `returnData` isn't folded: the checkpoint already fixes everything the remote answer depends on, and
-            // every expected call's answer must be proven correct for its own inputs.
+
+            // Success: fold NESTED_END into the rolling hash and return the saved return data.
             _rollingHashNestedEnd();
             return expectedL1ToL2Call.returnData;
         }
@@ -1114,7 +1122,6 @@ contract EEZ is EEZBase, ExpectedL1ToL2CallTransient, VerifiedRollupsTransient {
         onlySelf
     {
         // Consume this expected call first, so reentrant calls made by its `l2ToL1Calls` only match later ones.
-        // Undone with the rest of the attempt on any failure.
         _lastL1ToL2CallConsumed = index + 1;
 
         // Fold NESTED_BEGIN and run the L1 calls this expected call predicts.
@@ -1339,9 +1346,9 @@ contract EEZ is EEZBase, ExpectedL1ToL2CallTransient, VerifiedRollupsTransient {
     ///      rollup's persistent `staticEntryQueue`. Match: a top-level `StaticExecutionEntry` with `proxyEntryHash` and
     ///      every root pin live (full scan — a non-matching candidate is skipped). tload works
     ///      in static context, so the transient tracking variables are readable.
+    ///      Rows are tried in order: the first whose results match its `rollingHash` resolves.
     /// @dev TODO (perf): linear scans are O(n) — sort + binary-search once profiling shows
-    ///      it matters. Any sort must keep the original order among equal keys: the first live row
-    ///      with a matching sub-hash wins, and the proof commits to that order.
+    ///      it matters.
     /// @param sourceAddress The original caller address (msg.sender as seen by the proxy)
     /// @param callData The original calldata sent to the proxy
     /// @return The pre-computed return data
@@ -1511,8 +1518,9 @@ contract EEZ is EEZBase, ExpectedL1ToL2CallTransient, VerifiedRollupsTransient {
     /// @notice Owner escape hatch for setting the root directly. Callable only by the
     ///         registered rollup contract for `rollupId`. Locked out for the rest of the block
     ///         once any postAndVerifyBatch has touched this rollup (see `RollupBatchActiveThisBlock`).
-    /// @dev Check order: caller (`NotRollupContract`), not mid-execution
-    ///      (`SetRootNotAllowedDuringExecution`), then the same-block lock.
+    /// @dev Reverts, in this order, if: the caller is not the rollup contract (`NotRollupContract`),
+    ///      an entry is executing (`SetRootNotAllowedDuringExecution`), or this rollup was
+    ///      verified in this block (`RollupBatchActiveThisBlock`).
     /// @param rollupId Rollup managed by the caller whose root is replaced.
     /// @param newRoot Replacement state root.
     function setRoot(uint64 rollupId, bytes32 newRoot) external {
@@ -1565,7 +1573,7 @@ contract EEZ is EEZBase, ExpectedL1ToL2CallTransient, VerifiedRollupsTransient {
     /// @param calls Calls whose `sourceRollupId` must be verified.
     /// @param rollupIds Rollup ids the calls may come from.
     function _validateCallSources(L2ToL1Call[] calldata calls, uint64[] memory rollupIds) internal pure {
-        for (uint256 i; i < calls.length; i++) {
+        for (uint256 i = 0; i < calls.length; i++) {
             uint64 source = calls[i].sourceRollupId;
             if (!_containsRollupInList(rollupIds, source)) revert CallSourceNotVerified(source);
         }

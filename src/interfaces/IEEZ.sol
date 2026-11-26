@@ -10,7 +10,7 @@ pragma solidity 0.8.34;
 struct RollupIdWithProofSystems {
     uint64 rollupId; // the rollup id
     uint64[] proofSystemIndexes; // indices into the batch's `proofSystems[]` selecting the proof systems this rollup will be verified against; strictly increasing
-    bytes32 builderData; // Custom per-rollup data to be used in the rollup contract when calling getCustomData
+    bytes32 builderData; // custom per-rollup data to be used in the rollup contract when calling getCustomData
 }
 
 /// @notice A rollup's expected root.
@@ -131,7 +131,7 @@ struct ExecutionEntry {
     bytes32 proxyEntryHash; // inbound proxy-entry call hash (crossChainCallHash); bytes32(0) for L2 txs
     L2ToL1Call[] l2ToL1Calls; // L2→L1 calls to be executed, run in order; reentrant frames (nested L1→L2 calls) carry their own L2→L1 calls
     ExpectedL1ToL2Call[] expectedL1ToL2Calls; // pre-computed results for reentrant L1→L2 calls
-    bytes32 rollingHash; // expected hash after all executed non reverted calls and expected calls
+    bytes32 rollingHash; // expected hash after all executed non-reverted calls and expected calls
     uint64 destinationRollupId; // rollup this entry is destined for — published into that rollup's queue, and only consumable by a call targeting that rollup or by `executeL2Txs` for that rollup
     bool success; // indicates whether the entry returns or reverts
     bytes returnData; // return data of the whole execution (revert payload when !success)

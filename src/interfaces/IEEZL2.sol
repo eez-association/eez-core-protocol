@@ -67,10 +67,10 @@ struct ExpectedOutgoingCrossChainCall {
 ///      reentrant frame, since an `ExpectedOutgoingCrossChainCall` cannot carry a child table of
 ///      its own (Solidity forbids recursive structs).
 struct ExecutionEntry {
-    bytes32 proxyEntryHash; // inbound call hash (crossChainCallHash);
+    bytes32 proxyEntryHash; // inbound call hash (crossChainCallHash)
     CrossChainCall[] incomingCalls; // incoming calls to be executed, run in order; reentrant frames (nested outgoing calls) carry their own sub-arrays
     ExpectedOutgoingCrossChainCall[] expectedOutgoingCalls; // pre-computed results for reentrant outgoing calls (successful, static, and reverted — one table)
-    bytes32 rollingHash; // expected hash after all executed non reverted calls and expected calls
+    bytes32 rollingHash; // expected hash after all executed non-reverted calls and expected calls
     bool success; // indicates whether the entry returns or reverts
     bytes returnData; // return data of the whole execution (revert payload when !success)
 }

@@ -13,8 +13,10 @@ import {EEZBase} from "../base/EEZBase.sol";
 
 /// @title EEZL2
 /// @notice L2-side contract for cross-chain execution via pre-computed execution tables
-/// @dev No rollups, no rollup updates, no ZK proofs. System address loads execution tables,
-///      which are consumed sequentially via proxy calls (`executeCrossChainCall`).
+/// @dev No rollups, no rollup updates, no ZK proofs. The system address loads one execution table
+///      per user transaction, right before it; that transaction consumes the table's entries in
+///      order via proxy calls (`executeCrossChainCall`). An inbound delivery
+///      (`executeIncomingCrossChainCall`) is its own transaction and carries its own table.
 /// @dev SELF-RELATIVE directional vocabulary, mirroring L1's directional style: `incomingCalls`
 ///      holds the cross-chain calls executed ON this L2 on behalf of remote callers (the
 ///      counterparty may be L1 OR another L2), and `expectedOutgoingCalls` holds the pre-computed
@@ -134,8 +136,8 @@ contract EEZL2 is EEZBase {
     );
 
     /// @notice Emitted after `executeInContextAndRevert` rolls back a `revertNextNCalls` span.
-    /// @dev `nCalls` is the requested span length (a gas-preflight stop can end dispatch earlier);
-    ///      `startCallNumber` indexes the enclosing call array.
+    /// @dev `startCallNumber` is the position of the span's first call in its call array; `nCalls`
+    ///      is the number of calls in the span.
     event CallsReverted(uint256 indexed entryIndex, uint256 startCallNumber, uint256 nCalls);
 
     // ──────────────────────────────────────────────
@@ -215,8 +217,9 @@ contract EEZL2 is EEZBase {
     ///      Payable: msg.value adds pooled system funding. Table replacement retains unused ETH;
     ///      no per-table ledger or per-load conservation check exists. The node/circuit must
     ///      reconcile inventory across partial consumption, replacement and reverted transfers.
-    /// @dev Recommended: load one table per user transaction, right before it. Several transactions can
-    ///      share one table within a block, but then there are open avoidable edge cases.
+    /// @dev Intended use: one table per user transaction, loaded right before it. The contract does
+    ///      not prevent sharing a table across transactions in a block, but that opens edge cases
+    ///      (e.g. stale entries consumed by a later transaction).
     /// @param _entries The execution entries to load
     /// @param _staticEntries The top-level static entries to load
     function loadExecutionTable(
@@ -305,8 +308,9 @@ contract EEZL2 is EEZBase {
     ///      across loads (no per-table balance check). `entries[0]` stays fully general:
     ///      `success == false` reverts the whole delivery, and `revertNextNCalls` on the inbound
     ///      call rolls back its destination effects while the delivery commits.
-    /// @dev Recommended: pass a single entry, the inbound call. Extra entries stay loaded for later calls
-    ///      in the block, which works but opens avoidable edge cases.
+    /// @dev Intended use: one delivery per transaction, with `_entries` holding only the inbound call's
+    ///      entry; no separate `loadExecutionTable` is needed. Extra entries stay loaded for later
+    ///      transactions in the block, with the same shared-table risks as `loadExecutionTable`.
     /// @param _entries The execution entries to load (entries[0] is consumed by this call)
     /// @param _staticEntries The static entries to load (used for STATICCALL reads)
     /// @return result The pre-computed return data from `entries[0]`
@@ -356,8 +360,9 @@ contract EEZL2 is EEZBase {
         // that ran regardless of which entry point drove it.
         emit ExecutionConsumed(crossChainCallHash, 0);
 
-        // 3. Execute `entries[0]`. The other transient state (`_rollingHash`, `_lastOutgoingCallConsumed`,
-        //    `_executing`) is clean here: zero at the start of a tx, and `_executeEntry` resets it when an entry ends.
+        // 3. Execute `entries[0]`. Only `_currentEntryIndex` needs setting: `_rollingHash` and `_executing`
+        //    start at zero in each transaction and `_executeEntry` clears them when an entry ends;
+        //    `_executeEntry` zeroes `_lastOutgoingCallConsumed` itself.
         _currentEntryIndex = 0;
         _executeEntry(entry);
 
@@ -387,9 +392,9 @@ contract EEZL2 is EEZBase {
     }
 
     /// @notice Resolves a reentrant (outgoing) CALL against the current entry's `expectedOutgoingCalls`.
-    /// @dev Expected calls are content-addressed by `expectedOutgoingHash == keccak256(crossChainCallHash, _rollingHash)`,
-    ///      where `_rollingHash` folds every surviving prior call and nesting boundary, so it pins the
-    ///      execution point (a rolled-back frame restores an earlier key).
+    /// @dev Expected calls are content-addressed by
+    ///      `expectedOutgoingHash == keccak256(crossChainCallHash, _rollingHash)`, where `_rollingHash`
+    ///      folds every surviving prior call and incoming call, so it pins the execution point.
     ///      The scan walks strictly forward from `_lastOutgoingCallConsumed`. Static expected calls can't
     ///      match here — their `crossChainCallHash` folds `isStatic = true`; the proxy routes reentrant
     ///      STATICCALLs to `staticCrossChainCall`.
@@ -413,11 +418,11 @@ contract EEZL2 is EEZBase {
                 continue;
             }
 
-            // The prediction checked out: deliver the saved outcome.
+            // Entry was executed correctly, deliver the saved outcome.
             bytes memory returnData = expectedCall.returnData;
             if (!expectedCall.success) _revertWith(returnData);
-            // `returnData` isn't folded: the checkpoint already fixes everything the remote answer depends on, and
-            // every expected call's answer must be proven correct for its own inputs.
+
+            // Success: fold NESTED_END into the rolling hash and return the saved return data.
             _rollingHashNestedEnd();
             return returnData;
         }
@@ -438,10 +443,9 @@ contract EEZL2 is EEZBase {
     /// @param crossChainCallHash Outgoing call identity folded into NESTED_BEGIN.
     function _attemptNestedCall(uint256 index, bytes32 crossChainCallHash) external onlySelf {
         // Consume this expected call first, so reentrant calls made by its `incomingCalls` only match later ones.
-        // Undone with the rest of the attempt on any failure.
         _lastOutgoingCallConsumed = index + 1;
 
-        // The table lives in storage, so the expected call is read here by index (no copy across the self-call).
+        // The table lives in storage, so the expected call is read here by index.
         ExpectedOutgoingCrossChainCall storage expectedCall = _getExpectedOutgoingCalls()[index];
 
         // Fold NESTED_BEGIN and run the calls this expected call predicts.
@@ -466,17 +470,21 @@ contract EEZL2 is EEZBase {
     /// @return The entry's pre-computed return data
     function _consumeAndExecute(bytes32 crossChainCallHash, uint64 callGas) internal returns (bytes memory) {
         uint256 length = entriesLength;
-        // Last failed attempt's revert data; never empty once set (empty data is re-raised at once).
+
+        // Last failed attempt's revert data; never empty once set.
         bytes memory lastRevert;
         for (uint256 i = entryIndex; i < length; i++) {
             ExecutionEntry storage entry = entries[i];
+            // Skip entries whose call hash doesn't match.
             if (entry.proxyEntryHash != crossChainCallHash) continue;
 
+            // If it matches, try to execute that entry.
             try this._attemptExecuteEntry(i) {}
             catch (bytes memory reason) {
                 // Out of gas: stop rather than let the gas budget pick a later candidate.
                 if (reason.length == 0) _revertWith(reason);
-                // Wrong prediction: remember why and try the next match.
+
+                // Entry didn't execute properly: try the next match.
                 lastRevert = reason;
                 continue;
             }
@@ -484,7 +492,7 @@ contract EEZL2 is EEZBase {
             // The entry was found: deliver its saved outcome.
             bytes memory returnData = entry.returnData;
 
-            // Revert in case of success = false, otherwise return
+            // Revert in case of success == false, otherwise return.
             if (!entry.success) _revertWith(returnData);
             return returnData;
         }
@@ -516,7 +524,8 @@ contract EEZL2 is EEZBase {
     ///         The caller delivers the entry's `success` / `returnData`.
     /// @dev `entry.incomingCalls` is only the calls it runs directly (each reentrant frame carries its own
     ///      sub-calls); `_processIncomingCalls` runs the whole array, with early return on gas shortage.
-    ///      `_executing` is set true for the whole span (backs `_insideExecution()`) so a reentrant call routes through `_consumeNestedCall`.
+    ///      `_executing` is set true for the whole span (backs `_insideExecution()`) so a reentrant call
+    ///      routes through `_consumeNestedCall`.
     ///      Proxy re-entries resolve the reentrant table from storage via `_getExpectedOutgoingCalls()`.
     /// @param entry Stored execution entry whose calls, rolling hash, and expected outcome are processed.
     function _executeEntry(ExecutionEntry storage entry) internal {
@@ -562,9 +571,9 @@ contract EEZL2 is EEZBase {
         revert ContextResult(_rollingHash, _lastOutgoingCallConsumed);
     }
 
-    /// @notice Walks the `calls` array until completion or gas shortage (the calls an entry runs directly, a reentrant frame's
-    ///         own calls, or a force-revert span slice), walked by a plain LOCAL index, folding the
-    ///         rolling hash.
+    /// @notice Walks the `calls` array until completion or gas shortage (the calls an entry runs
+    ///         directly, a reentrant frame's own calls, or a force-revert span slice), walked by a
+    ///         plain LOCAL index, folding the rolling hash.
     /// @dev The index is a local, not transient: it auto-survives a reentrant proxy call (the outer
     ///      stack is preserved across the return), so there's nothing to save/restore for the
     ///      incoming-call position. L2 has no ether accounting (unlike L1), so this returns nothing.
@@ -662,6 +671,7 @@ contract EEZL2 is EEZBase {
     ///      pool for a matching `crossChainCallHash` and live `entryIndex`, gated on
     ///      `lastLoadBlock == block.number`. tload works in static context, so
     ///      the transient tracking variables are readable.
+    ///      Rows are tried in order: the first whose results match its `rollingHash` resolves.
     /// @param sourceAddress The original caller address (msg.sender as seen by the proxy)
     /// @param callData The original calldata sent to the proxy
     /// @return The pre-computed return data
@@ -707,7 +717,7 @@ contract EEZL2 is EEZBase {
             revert EntryNotFound(crossChainCallHash, callGas);
         }
 
-        // Top-level: same-block pool, matched by hash and the current  entry cursor.
+        // Top-level: same-block pool, matched by hash and the current entry cursor.
         for (uint256 i = 0; i < staticEntriesLength; i++) {
             StaticExecutionEntryL2 storage staticEntry = staticEntries[i];
             if (staticEntry.proxyEntryHash == crossChainCallHash && staticEntry.expectedEntryIndex == entryIndex) {
@@ -793,7 +803,8 @@ contract EEZL2 is EEZBase {
     //  Internal helpers
     // ──────────────────────────────────────────────
 
-    /// @notice Validates the calling proxy and current-block table load, then returns its destination address and rollup.
+    /// @notice Validates the calling proxy and current-block table load, then returns its destination
+    ///         address and rollup.
     /// @return Remote destination address represented by the calling proxy.
     /// @return Remote rollup ID represented by the calling proxy.
     function _validateProxyAndGetDestinationInfo() internal view returns (address, uint64) {
