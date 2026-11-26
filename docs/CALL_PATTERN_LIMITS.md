@@ -1,6 +1,6 @@
 # Call-pattern limits
 
-Call patterns the managers cannot represent faithfully.
+Call patterns EEZ and EEZL2 cannot represent faithfully.
 
 ## Gas-sensitive answers
 

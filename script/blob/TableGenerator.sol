@@ -330,7 +330,8 @@ contract TableGenerator is TestHashes {
             sealed_.success = node.success;
             sealed_.returnData = node.returnData;
             _ctx[origin].active = false;
-            if (node.success) _originCursor[origin] = entryPos + 1;
+            _originCursor[origin] =
+                TableChecks.nextL2OriginCursor(_unitEntries[unitIdx], _originCursor[origin], entryPos);
         }
     }
 

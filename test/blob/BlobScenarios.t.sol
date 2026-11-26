@@ -109,6 +109,23 @@ contract BlobScenarios is BlobScenarioBase {
         assertEq(driverA.execCount(), 1, "origin driver ran once");
     }
 
+    function test_SequentialIdenticalL2CallsReturnDifferentValues() public {
+        MsgList memory l = Msg.list(7);
+        BlobMessage memory increment =
+            Msg.call(0, address(driverA), address(actorC), 0, abi.encodeWithSignature("increment()"));
+        Msg.push(l, Msg.initiate(L2A, "rlp-tx"));
+        Msg.push(l, increment);
+        Msg.push(l, Msg.returnSuccess(abi.encode(uint256(1))));
+        Msg.push(l, increment);
+        Msg.push(l, Msg.returnSuccess(abi.encode(uint256(2))));
+        Msg.push(l, Msg.finish());
+        Msg.push(l, Msg.closeBlobStream());
+        runScenario(Msg.done(l));
+
+        assertEq(managers[L2A].entryIndex(), 2);
+        assertEq(actorC.execCount(), 2);
+    }
+
     function test_L2ACallsL2B() public {
         MsgList memory l = Msg.list(8);
         Msg.push(l, Msg.initiate(L2A, "rlp-tx"));
@@ -377,6 +394,41 @@ contract BlobScenarios is BlobScenarioBase {
     // ═══════════════════════════════════════════════════════════════════════
     //  Conflicting answers for identical inputs (TableChecks)
     // ═══════════════════════════════════════════════════════════════════════
+
+    function _repeatedL2CallAfterRollback(uint256 retryAnswer) internal view returns (BlobMessage[] memory) {
+        MsgList memory l = Msg.list(11);
+        BlobMessage memory call =
+            Msg.call(0, address(driverA), address(actorC), 0, abi.encodeWithSignature("increment()"));
+        Msg.push(l, Msg.initiate(L2A, "rlp-tx"));
+        Msg.push(l, Msg.snapshot());
+        Msg.push(l, call);
+        Msg.push(l, Msg.returnSuccess(abi.encode(uint256(1))));
+        Msg.push(l, Msg.revertMarker());
+        Msg.push(l, call);
+        Msg.push(l, Msg.returnSuccess(abi.encode(retryAnswer)));
+        Msg.push(l, Msg.staticCall(0, address(driverA), address(actorC), abi.encodeWithSignature("read()")));
+        Msg.push(l, Msg.returnSuccess(abi.encode(uint256(1))));
+        Msg.push(l, Msg.finish());
+        Msg.push(l, Msg.closeBlobStream());
+        return Msg.done(l);
+    }
+
+    function test_RolledBackL2CallReusesFirstRowAndPinsStaticRead() public {
+        runScenario(_repeatedL2CallAfterRollback(1));
+        assertEq(managers[L2A].entryIndex(), 1);
+        assertEq(actorC.execCount(), 1);
+    }
+
+    function test_RolledBackL2CallRejectsConflictingRetryAnswer() public {
+        ScenarioStore store = new ScenarioStore();
+        store.fromMessages(_repeatedL2CallAfterRollback(2));
+        TableGenerator gen = new TableGenerator();
+        uint64[] memory gasByNode = new uint64[](store.nodeCount());
+        vm.expectRevert(
+            abi.encodeWithSelector(TableChecks.ConflictingAnswers.selector, "L2 entry", type(uint256).max, 0, 1)
+        );
+        gen.generate(store, gasByNode);
+    }
 
     /// @notice Both getAmount() reads answer 100, so the two f() rows share key AND
     ///         checkpoint, yet f() returns 100 and then 7: the generator rejects the table.

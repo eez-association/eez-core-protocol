@@ -1,13 +1,13 @@
 # Multi-Prover Specification
 
-EEZ verifies batches with multiple proof systems. Each rollup's manager defines its
+EEZ verifies batches with multiple proof systems. Each rollup's rollup contract defines its
 accepted verifiers, verification keys and threshold.
 
 ## Architecture
 
-- **EEZ** stores roots, ETH balances and per-rollup queues. It queries each manager's
+- **EEZ** stores roots, ETH balances and per-rollup queues. It queries each rollup contract's
   policy, calls proof verifiers, and executes the accepted entries.
-- **Rollup managers** authorize registration and provide verification keys and block
+- **Rollup contracts** authorize registration and provide verification keys and block
   context. The reference Rollup also exposes owner-controlled policy and root updates.
 - **Proof systems** implement `verify(proof, publicInputsHash)`. Every proof listed in
   a batch must pass before the registry changes state.
@@ -18,14 +18,14 @@ accepted verifiers, verification keys and threshold.
 |---|---|
 | `src/EEZ.sol` | Central registry: roots, queues, `postAndVerifyBatch` flow |
 | `src/base/EEZBase.sol` | Shared base for L1+L2: rolling-hash machinery, proxy registry, `computeCrossChainCallHash`, the `ContextResult` transport, etc. |
-| `src/L2/EEZL2.sol` | L2 manager — inherits `EEZBase`; system-driven table loading (`loadExecutionTable`) and inbound delivery (`executeIncomingCrossChainCall`) |
-| `src/rollupContract/Rollup.sol` | Reference per-rollup manager (PS membership, vkeys, threshold, owner, `getCustomData`) |
+| `src/L2/EEZL2.sol` | L2 counterpart of EEZ — inherits `EEZBase`; system-driven table loading (`loadExecutionTable`) and inbound delivery (`executeIncomingCrossChainCall`) |
+| `src/rollupContract/Rollup.sol` | Reference rollup contract (PS membership, vkeys, threshold, owner, `getCustomData`) |
 | `src/interfaces/IRollup.sol` | Declares `IRollupContract` — interface the registry calls back into |
 | `src/interfaces/IProofSystem.sol` | Interface for proof-verifying contracts |
 | `src/interfaces/IEEZ.sol` | Shared `ProxyInfo` + `IEEZ` interface, plus the L1 execution structs (`RollupUpdate`, `ExecutionEntry`, `StaticExecutionEntry`, `L2ToL1Call`, `ExpectedL1ToL2Call`, the batch structs, …) |
 | `src/interfaces/IEEZL2.sol` | L2 execution structs with self-relative directional names (`CrossChainCall`, `ExpectedOutgoingCrossChainCall`, `ExecutionEntry`, `StaticExecutionEntryL2`) — leaner than L1's (no `RollupUpdate` / `destinationRollupId` / `ExpectedRootPerRollup`) |
 | `src/interfaces/IMetaCrossChainReceiver.sol` | Callback fired on `postAndVerifyBatch`'s sender to drive the transient stream |
-| `src/base/CrossChainProxy.sol` | CREATE2-deployed proxy per (originalAddress, originalRollupId); immutable `EEZ` points at the manager |
+| `src/base/CrossChainProxy.sol` | CREATE2-deployed proxy per (originalAddress, originalRollupId); immutable `EEZ` points at the deploying EEZ (or EEZL2) contract |
 | `src/base/ExpectedL1ToL2CallTransient.sol` | EIP-1153 transient-storage implementation for the expected reentrant-call table of the leading inline L2Tx entry currently executing; meta-hook and deferred entries use their stored tables |
 
 ## Multi-prover model
@@ -51,7 +51,7 @@ struct ProofSystemBatchPerVerificationEntries {
 
 struct RollupIdWithProofSystems {
     uint64 rollupId;
-    uint64[] proofSystemIndexes;  // indices into proofSystems[], strictly ascending; nonempty; reference manager additionally requires len >= threshold
+    uint64[] proofSystemIndexes;  // indices into proofSystems[], strictly ascending; nonempty; reference Rollup additionally requires len >= threshold
     bytes32 builderData;         // opaque per-rollup input to getCustomData
 }
 
@@ -65,11 +65,11 @@ struct ExpectedRootPerRollup {
 the global list — and all proofs must verify atomically (one revert reverts the whole call).
 
 **Per-rollup PS subset (explicit):** each rollup `R` lists `proofSystemIndexes[]` —
-strictly-ascending indices into the batch's `proofSystems[]`. The rollup's manager is
+strictly-ascending indices into the batch's `proofSystems[]`. The rollup contract is
 handed the resolved subset via `IRollupContract.checkProofSystemsAndGetVkeys(subset)` and
 applies its own policy. The reference Rollup enforces (a) every PS is known with a non-zero vkey for `R`, (b) `subset.length >= threshold`. EEZ independently requires a nonempty subset even if the reference threshold is zero.
 The registry never reads `threshold` separately — single external call per rollup. The registry
-additionally requires the manager to return exactly one vkey per subset entry
+additionally requires the rollup contract to return exactly one vkey per subset entry
 (`InvalidProofSystemConfig` otherwise). Every globally listed proof system is verified, including one selected by no rollup; its per-system rollup/key accumulator remains zero.
 
 **Composer root pins:** `expectedRootPerRollup` is an optional set of assertions
@@ -81,7 +81,7 @@ an unexpected state. These batch-level assertions are not folded into the public
 folded into the public input, so the immediate/persistent split can be re-tuned without
 re-proving.
 
-### Threshold lives on the manager
+### Threshold lives on the rollup contract
 
 `IRollupContract.checkProofSystemsAndGetVkeys(address[] subset)` does TWO things atomically:
 1. Returns the vkey row (one vkey per PS in `subset`).
@@ -90,7 +90,7 @@ re-proving.
    `src/rollupContract/Rollup.sol`.
 
 Single external call per rollup, no TOCTOU between two reads, no central threshold
-semantics. Custom managers can use any threshold model they like (fixed M-of-N,
+semantics. Custom rollup contracts can use any threshold model they like (fixed M-of-N,
 governance-driven, time-weighted, etc.) — the registry just consumes the returned vkeys.
 
 ### Per-PS publicInputsHash (two-stage)
@@ -130,7 +130,7 @@ for each PS k in proofSystems:
   `(block.timestamp, blockhash(block.number - 1))`; a specific recent block returns
   `(0, blockhash(blockNumber))` or reverts `BlockHashUnavailable` if unavailable.
   Different rollups may choose different contexts in the same batch. Only returned
-  custom data is committed; a manager must include every input/context the proof needs to distinguish.
+  custom data is committed; a rollup contract must include every input/context the proof needs to distinguish.
   Each blob is hashed keyed by `rollupId_r`, and the per-rollup hash ARRAY binds into
   `sharedPublicInput`. It does NOT vary per PS, so it is shared across all `acc_k` rather than
   re-folded into each one.
@@ -237,8 +237,8 @@ proven batch's array order does not impose it.
    L2Tx canonicality (`success == true`, empty `returnData`), immediate prefix bounds,
    and `ImmediateCountStrandsLeadingL2Tx`: the first deferred entry, if any, cannot have
    zero `proxyEntryHash`, even when the boundary follows proxy entries.
-4. **Fetch vkeys + verify**: `_getVerificationKeysPerRollup(batch)` calls each rollup's manager
-   via `IRollupContract.checkProofSystemsAndGetVkeys(subset)` — manager enforces threshold and
+4. **Fetch vkeys + verify**: `_getVerificationKeysPerRollup(batch)` calls each rollup contract
+   via `IRollupContract.checkProofSystemsAndGetVkeys(subset)` — the rollup contract enforces threshold and
    returns one vkey per PS in the subset (length-checked by the registry). Then
    `_verifyProofSystemBatch(batch, verificationKeysPerRollup)` computes `sharedPublicInput`
    (folding each rollup's `customData` via `getCustomData(batch.rollupIdsWithProofSystems[r].builderData)`), builds per-PS
@@ -276,7 +276,7 @@ The three external calls during step 4 (`IRollupContract.checkProofSystemsAndGet
 emits `STATICCALL` for view-marked interface calls. Inside a STATICCALL frame, ALL state
 mutations revert at the EVM level — `SSTORE`, `TSTORE`, `LOG`, `CREATE`, `CALL` with value,
 AND any nested `CALL` that tries to do those things. The static context propagates down the
-call stack with no assembly bypass. So a malicious manager or verifier cannot reenter
+call stack with no assembly bypass. So a malicious rollup contract or verifier cannot reenter
 `postAndVerifyBatch` (state-mutating) from inside step 4 — its first `SSTORE` would revert.
 
 The other reentrancy windows are non-view callbacks:
@@ -291,14 +291,14 @@ normal `CALL` → can reenter. Lockouts:
   callback outside those windows may post an otherwise valid batch; it is not itself an
   active posting window. Static verification callbacks cannot complete state writes, but
   need not fail specifically with `PostBatchReentry`.
-- `EEZ.setRoot` (called from the manager) → gated by `RollupBatchActiveThisBlock`
+- `EEZ.setRoot` (called from the rollup contract) → gated by `RollupBatchActiveThisBlock`
   (`lastVerifiedBlock == block.number`) AND `SetRootNotAllowedDuringExecution`
-  (`_insideExecution() == true`). The latter prevents a malicious manager from rewriting
+  (`_insideExecution() == true`). The latter prevents a malicious rollup contract from rewriting
   state mid-execution via a reentrant proxy path.
 
 ---
 
-## Manager registration (no handoff)
+## Rollup contract registration (no handoff)
 
 ### Initial registration
 
@@ -306,20 +306,20 @@ normal `CALL` → can reenter. Lockouts:
 function registerRollup(address rollupContract, bytes32 initialRoot) external returns (uint64 rollupId);
 ```
 
-- Deploy and initialize an `IRollupContract`-conforming manager before registration.
+- Deploy and initialize an `IRollupContract`-conforming rollup contract before registration.
   The reference Rollup proxy initializes its owner, proof systems, vkeys and threshold
   atomically during deployment; see [the deployment guide](../deployment/README.md).
 - Registry assigns next `rollupId` (a `uint64`; sequential ids stay well below 2^64), stores
   `(rollupContract, initialRoot, etherBalance=0)`.
 - Fires `IRollupContract(rollupContract).rollupContractRegistered(rollupId, registrant)` — one-shot
-  callback so the manager learns its id; `registrant` is the registry's own `msg.sender`. The
+  callback so the rollup contract learns its id; `registrant` is the registry's own `msg.sender`. The
   reference impl requires `registrant == owner()` (else `UnauthorizedRegistrantAccount`), stores
   the id and rejects a second call (`rollupId != 0` ⇒ `AlreadyRegistered`).
 - Emits `RollupCreated(rollupId, rollupContract, rollups[rollupId].root)` using the stored root after the registration callback.
 
-### No manager handoff
+### No rollup contract handoff
 
-The registry binds each rollup ID to its manager address at registration. A registered proxy manager can be upgraded through its own administration without changing that address.
+The registry binds each rollup ID to its rollup contract address at registration. A rollup contract behind an upgradeable proxy can be upgraded through its own administration without changing that address.
 
 ### Owner escape (root)
 
@@ -327,32 +327,32 @@ The registry binds each rollup ID to its manager address at registration. A regi
 function setRoot(uint64 rollupId, bytes32 newRoot) external;
 ```
 
-- Callable only by the registered manager (`msg.sender == rollups[rid].rollupContract`).
+- Callable only by the registered rollup contract (`msg.sender == rollups[rid].rollupContract`).
 - Reverts `RollupBatchActiveThisBlock` if any batch hit `rid` earlier this block.
 - Reverts `SetRootNotAllowedDuringExecution` if `_insideExecution()` is true.
-- The single state-mutating call from manager into registry. Emits `RootUpdated`.
+- The single state-mutating call from a rollup contract into the registry. Emits `RootUpdated`.
 
 ---
 
 ## Trust boundaries
 
 - **Rollup policy:** the owner chooses trusted proof systems and their threshold.
-  EEZ checks the manager's returned keys and each verifier's result; it does not
+  EEZ checks the rollup contract's returned keys and each verifier's result; it does not
   establish circuit soundness.
 - **Cross-rollup execution:** each entry must cover its destination and call sources
   in its proven rollup set. Nested targets must also belong to that set.
 - **Posting and delivery:** all listed proofs must pass atomically. The poster controls
   the unproven immediate/deferred split, and unconsumed immediate work can be discarded.
   Proof acceptance does not guarantee delivery of every entry.
-- **Registration callbacks:** EEZ forwards the registrant to the manager. The reference
-  Rollup requires its owner and rejects repeated registration. Custom managers define
+- **Registration callbacks:** EEZ forwards the registrant to the rollup contract. The reference
+  Rollup requires its owner and rejects repeated registration. Custom rollup contracts define
   their own registration policy and can permit multiple rollup IDs for one address.
 - **Callback guards:** key lookup, custom-data lookup and proof verification are static
   calls. `postAndVerifyBatch` rejects reentry during execution and the meta hook.
   Registration callbacks outside those windows can perform otherwise permitted operations.
 - **Root updates:** nested rows share the outer entry's pre-state. Only the outer entry
   applies root and ETH deltas, subject to validation and EVM rollback. Direct `setRoot`
-  calls are restricted to the registered manager and the registry's execution/block guards.
+  calls are restricted to the registered rollup contract and the registry's execution/block guards.
 - **Reserved rollup ID:** ID zero identifies L1. Registration starts at one, and batch
   validation rejects zero as a participating rollup ID.
 

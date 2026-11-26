@@ -15,13 +15,13 @@ reconstruction of every call pattern from receipts and inputs.
 
 ## Current event interface
 
-Documentation schema revision: **events-2026-09-24**. This names the existing wire schema; it adds no on-chain version field or new events. L1 `EntryExecuted` carries only its entry index and rolling hash; `L2TxExecuted` remains. Consumers must bind an ABI to chain, manager address and implementation/code version, including upgrade activation boundaries. Derive concrete-contract ABIs from compiled artifacts; the narrow IEEZ interfaces do not declare events.
+Documentation schema revision: **events-2026-09-24**. This names the existing wire schema; it adds no on-chain version field or new events. L1 `EntryExecuted` carries only its entry index and rolling hash; `L2TxExecuted` remains. Consumers must bind an ABI to chain, EEZ/EEZL2 address and implementation/code version, including upgrade activation boundaries. Derive concrete-contract ABIs from compiled artifacts; the narrow IEEZ interfaces do not declare events.
 
 `BatchPosted(bytes32 sharedPublicInput, uint64[] rollupIds)` has two non-indexed fields. Its canonical topic signature is `BatchPosted(bytes32,uint64[])`; the participant count is `rollupIds.length`. Use an artifact compiled from the selected implementation source when deriving consumer ABI expectations.
 
 ## Identity, counters and rollback
 
-Retain full hashes internally. A call hash identifies encoded inputs and can repeat; a shared public input is a commitment, not a batch nonce. Identify a committed log by chain, transaction hash and log index, retain emitter and block hash, and roll back derived state on reorg. Track queue/table generations per manager and rollup with ordered posting/load occurrences; successful replacement resets tables/cursors even within one block.
+Retain full hashes internally. A call hash identifies encoded inputs and can repeat; a shared public input is a commitment, not a batch nonce. Identify a committed log by chain, transaction hash and log index, retain emitter and block hash, and roll back derived state on reorg. Track queue/table generations per EEZ/EEZL2 contract and rollup with ordered posting/load occurrences; successful replacement resets tables/cursors even within one block.
 
 An execution occurrence also needs table kind and row position. L1 immediate entries report index zero, meta-hook indices refer to the copied suffix, and persistent indices refer to a particular rollup queue generation. L2 indices refer to its loaded table. Nested arrays restart call numbering; payload coordinates alone cannot identify a frame. Use complete decoded inputs and ordered receipt history to recover context. The tracked fixtures below cover specific mappings and evidence checks; unavailable inputs or erased runtime details can require other execution evidence. Cross-chain matching needs supported source/delivery context: the gas policies in [CORE §C](CORE_PROTOCOL_SPEC.md#c-action-hash-computation) can produce unequal identities.
 
@@ -39,7 +39,7 @@ to a complete receipt. BatchPosted has no indexed fields.
 
 | Emitting implementation | Ordered event fields | Meaning/qualification |
 | --- | --- | --- |
-| Both managers | `CrossChainProxyCreated(address proxy^, address originalAddress^, uint64 originalRollupId^)` | Manager emits after deployment/authorization; reuse emits nothing; CrossChainProxy itself emits no events |
+| EEZ and EEZL2 | `CrossChainProxyCreated(address proxy^, address originalAddress^, uint64 originalRollupId^)` | EEZ/EEZL2 emits after deployment/authorization; reuse emits nothing; CrossChainProxy itself emits no events |
 | L1 | `CrossChainCallExecuted(bytes32 crossChainCallHash^, address proxy^, address sourceAddress, bytes callData, uint256 value)` | Outgoing initiation before resolution; inherited into L2 ABI but unused there |
 | L1 | `RollupCreated(uint64 rollupId^, address rollupContract^, bytes32 initialRoot)` | After registration callback; initialRoot is the root then stored for the rollup |
 | L1 | `RootUpdated(uint64 rollupId^, bytes32 newRoot)` | Root escape write, not ordinary entry updates |
@@ -48,10 +48,10 @@ to a complete receipt. BatchPosted has no indexed fields.
 | L1 | `L2TxExecuted(uint64 rollupId^)` | `executeL2Txs` initiation before consumption; absent from inline immediate path |
 | L1 | `BatchPosted(bytes32 sharedPublicInput, uint64[] rollupIds)` | After verification/immediate/hook/publication/cleanup; sorted participant IDs; posting is not full delivery |
 | L1 | `L2TxSkipped(uint256 entryIndex^, bytes revertData)` | Original batch index, caught nonempty failure in a committed outer post |
-| Both managers | `CallResult(uint256 entryIndex^, uint256 callNumber^, bool success, bytes returnData)` | Local array position; L1 calls the second field `l2ToL1CallNumber`; naturally failed target may be retained |
+| EEZ and EEZL2 | `CallResult(uint256 entryIndex^, uint256 callNumber^, bool success, bytes returnData)` | Local array position; L1 calls the second field `l2ToL1CallNumber`; naturally failed target may be retained |
 | L1 | `EntryExecuted(uint256 entryIndex^, bytes32 rollingHash)` | Completion marker; terminal entry revert removes it |
 | L2 | `EntryExecuted(uint256 entryIndex^, bytes32 rollingHash, uint256 callsProcessed, uint256 outgoingCallsConsumed)` | Direct-array length and final nested cursor; terminal entry revert removes it |
-| Both managers | `CallsReverted(uint256 entryIndex^, uint256 startCallNumber, uint256 nCalls)` | Outer span bounds after context recovery; L1 names start `startL2ToL1Call`; interior logs disappear |
+| EEZ and EEZL2 | `CallsReverted(uint256 entryIndex^, uint256 startCallNumber, uint256 nCalls)` | Outer span bounds after context recovery; L1 names start `startL2ToL1Call`; interior logs disappear |
 | L2 | `ExecutionTableLoaded(ExecutionEntry[] entries, StaticExecutionEntryL2[] staticEntries)` | Both complete arrays after replacement/cursor reset; inbound failure rolls it back |
 | L2 | `ExecutionConsumed(bytes32 crossChainCallHash^, uint256 entryIndex^)` | Ordinary path advances first; inbound path emits before execution and advances to 1 only on success |
 | L2 | `IncomingCrossChainCallExecuted(bytes32 crossChainCallHash^, bool isStatic, address sourceAddress, uint64 sourceRollup, address destination, uint256 value, uint64 callGas, bytes data)` | First inbound call after binding, before execution; delivery does not certify target success |
@@ -65,7 +65,7 @@ to a complete receipt. BatchPosted has no indexed fields.
 | Rollup and ECDSA, inherited Ownable | `OwnershipTransferred(address previousOwner^, address newOwner^)` | Initialization, transfer and renunciation after owner write |
 | Reference Rollup, inherited Initializable | `Initialized(uint64 version)` | Proxy initialization emits version 1; implementation constructor emits `type(uint64).max` when disabling initializers |
 
-L1 has 12 concrete signatures. L2 emits eight signatures and also inherits the unused five-field outgoing signature. Generic custom managers/verifiers are not required by their current interfaces to emit all reference lifecycle events.
+L1 has 12 concrete signatures. L2 emits eight signatures and also inherits the unused five-field outgoing signature. Generic custom rollup contracts/verifiers are not required by their current interfaces to emit all reference lifecycle events.
 
 L2 table tuple order, from [IEEZL2](../src/interfaces/IEEZL2.sol):
 
@@ -87,12 +87,12 @@ StaticExecutionEntryL2 = (uint256 expectedEntryIndex, bytes32 proxyEntryHash, Cr
 
 | Domain | Logs alone? | Additional requirement |
 | --- | --- | --- |
-| Rollup IDs/manager bindings, proxy remote identities | Yes with complete history | Chain/emitter identity; reference/custom policy and registration ordering |
+| Rollup IDs/rollup contract bindings, proxy remote identities | Yes with complete history | Chain/emitter identity; reference/custom policy and registration ordering |
 | L1 roots | Generally | Creation plus escape plus entry-update events; creation reports the stored root after the registration callback |
 | L1 per-rollup ledger balances | Yes | Initialize zero at registration; apply ordered absolute snapshots |
 | Posting occurrence/participant IDs | Yes | Receipt/log identity; shared commitment is not a unique nonce or full proof |
 | L1 queue/static-pool contents and full proof batches | No | Posting calldata, routing/counts, generation resets, historical policy/custom-data and relevant transaction context; traces for nested invocations |
-| L2 complete loaded tables/top-level cursor | Yes with complete manager history | Current two-array schema, replacement semantics, committed consumption and block expiry |
+| L2 complete loaded tables/top-level cursor | Yes with complete EEZL2 history | Current two-array schema, replacement semantics, committed consumption and block expiry |
 | Every call result/nested frame | Partial | Call/table context; coordinates repeat; static resolution and rolled-back results are absent |
 | Failed/reverted top-level attempts and their details | No | Transaction failure status plus traces/replay for discarded events/results |
 | Initial reference Rollup proof-system membership/keys/threshold | Yes with deployment history | Proxy initializer `ThresholdChanged` and `ProofSystemAdded`; older deployments without initialization logs need an initial snapshot or deployment calldata/traces |

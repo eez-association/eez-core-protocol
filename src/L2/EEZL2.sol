@@ -461,10 +461,12 @@ contract EEZL2 is EEZBase {
     ///      Candidate retry: several entries can match the same call, each predicting a different outcome.
     ///      They are tried in order, each in its own `_attemptExecuteEntry` self-call: on a failure
     ///      everything the attempt did is undone and the next one is tried; the first that checks out wins.
-    ///      Application reverts are captured by the low-level call, so an attempt only fails with a manager
-    ///      error or out of gas. Empty revert data means out of gas: it is re-raised at once, so the caller's
-    ///      gas budget cannot skip a candidate. If every match fails, the last failure is re-raised; with no
-    ///      match at all, `EntryNotFound`.
+    ///      Application reverts are captured by the low-level call, so an attempt only fails with an EEZL2
+    ///      error or out of gas. Running out of gas in the attempt itself (empty revert data) stops the
+    ///      search. Running out deeper inside it fails with an EEZL2 error and the next match is tried,
+    ///      so the caller's gas could change which matching entry runs. This must never happen on L2:
+    ///      the system loads one table per transaction and must not include such alternatives.
+    ///      If every match fails, the last failure is re-raised; with no match at all, `EntryNotFound`.
     /// @param crossChainCallHash The `proxyEntryHash` the entry must carry
     /// @param callGas Outgoing call's gas-hash field, included in EntryNotFound if lookup fails.
     /// @return The entry's pre-computed return data
@@ -481,7 +483,7 @@ contract EEZL2 is EEZBase {
             // If it matches, try to execute that entry.
             try this._attemptExecuteEntry(i) {}
             catch (bytes memory reason) {
-                // Out of gas: stop rather than let the gas budget pick a later candidate.
+                // No revert reason means out of gas: stop and revert with empty data.
                 if (reason.length == 0) _revertWith(reason);
 
                 // Entry didn't execute properly: try the next match.

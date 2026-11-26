@@ -55,7 +55,7 @@ Framework core (this folder, `script/blob/`):
 | `ScenarioStore.sol` | The IR — a stored call forest; messages→IR parser and IR→messages emitter |
 | `TableGenerator.sol` | **Blob → Table**: walks the forest once and builds the L1 batch entries (L2Tx hosts, origin entries, static pool, state-delta ledger, ether invariant) and each L2's units (origin groups / inbound deliveries), simulating every chain's rolling hash exactly |
 | `TableStitcher.sol` | **Table → Blob**: rebuilds the forest from tables + sidecar, matching reentrant rows by their content-addressed keys against a re-simulated live hash, and cross-checking every stored `rollingHash` |
-| `TableChecks.sol` | Rejects tables with conflicting answers for identical inputs (same lookup inputs and checkpoint, different answer); run by the generator after `generate` and by the stitcher on load |
+| `TableChecks.sol` | Checks for conflicting answers in both directions (blob → table and table → blob). For mutable L2 origin calls, the generator and stitcher check from the live cursor while walking the transaction. Committed calls advance past the selected row, while rollback makes earlier rows eligible again. |
 | `ScriptedActor.sol` | Programmable stand-in for application contracts; performs the real nested proxy calls and asserts returns in-flight. An invocation runs the first queued program for its calldata whose steps match; static answers are keyed by the actor's running program step, so a read can answer differently at different steps |
 | `BlobTranslator.sol` | One-call facade: blob ⇄ byte stream ⇄ tables (each direction a single function — see below) |
 | `BlobConstants.sol` | Shared scalar vocabulary: unit kinds, root kinds, actor step kinds, sentinels, `MAX_CALL_DEPTH`, `blobGenesisRoot` |

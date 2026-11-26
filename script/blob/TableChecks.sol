@@ -17,7 +17,7 @@ import {
 //   - reentrant row (L1 / L2): same key and same `rollingHash` checkpoint;
 //   - L1 entry: same destination and `rollingHash` (seeded with the pre-state
 //     roots and `proxyEntryHash`);
-//   - L2 entry: same `rollingHash` (seeded with `proxyEntryHash`);
+//   - L2 origin entry: the first matching key and checkpoint from the live cursor;
 //   - L1 static row: same `proxyEntryHash`, destination, root pins and `rollingHash`;
 //   - L2 static row: same `proxyEntryHash`, `expectedEntryIndex` and `rollingHash`.
 //  Rows must then be identical; entries must share `success` and `returnData`
@@ -60,13 +60,6 @@ library TableChecks {
     /// @notice Checks one L2 table (a `loadExecutionTable` / `executeIncomingCrossChainCall` unit).
     function checkL2(L2ExecutionEntry[] memory entries, L2StaticExecutionEntry[] memory statics) internal pure {
         for (uint256 i; i < entries.length; i++) {
-            for (uint256 j = i + 1; j < entries.length; j++) {
-                if (
-                    entries[i].rollingHash == entries[j].rollingHash
-                        && _answer(entries[i].success, entries[i].returnData)
-                            != _answer(entries[j].success, entries[j].returnData)
-                ) revert ConflictingAnswers("L2 entry", NO_ENTRY, i, j);
-            }
             _checkL2Rows(entries[i], i);
         }
         for (uint256 i; i < statics.length; i++) {
@@ -79,6 +72,30 @@ library TableChecks {
                 ) revert ConflictingAnswers("L2 static entry", NO_ENTRY, i, j);
             }
         }
+    }
+
+    /// @dev Occurrences are stored in trace order. After rollback, an earlier row can answer again.
+    ///      A successful call consumes the first matching row; a reverted call preserves the cursor.
+    function nextL2OriginCursor(
+        L2ExecutionEntry[] storage entries,
+        uint256 cursor,
+        uint256 occurrence
+    )
+        internal
+        view
+        returns (uint256)
+    {
+        L2ExecutionEntry storage entry = entries[occurrence];
+        uint256 i = cursor;
+        for (; i < occurrence; i++) {
+            L2ExecutionEntry storage prior = entries[i];
+            if (prior.proxyEntryHash != entry.proxyEntryHash || prior.rollingHash != entry.rollingHash) continue;
+            if (prior.success != entry.success || keccak256(prior.returnData) != keccak256(entry.returnData)) {
+                revert ConflictingAnswers("L2 entry", NO_ENTRY, i, occurrence);
+            }
+            break;
+        }
+        return entry.success ? i + 1 : cursor;
     }
 
     function _checkL1Rows(ExecutionEntry memory entry, uint256 entryIndex) private pure {

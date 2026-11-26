@@ -21,13 +21,14 @@ What the node, builder, prover and deployment must handle themselves. These are 
 
 ### Building tables
 
+#### L1 and L2
+
 - **Ambiguous static reads.** A static read picks its row by its lookup key and by the results of the row's callbacks, which are run and checked. If two reads need different answers but match on both, the first row answers both; reject or restructure such tables. Two things do tell reads apart:
   - On L2, top-level static rows also match `expectedEntryIndex == entryIndex`. Consuming entry `j` moves the cursor to `j + 1`; a failed consumption rolls it back, static reads never move it, and a new table load resets it to zero.
   - A row whose callbacks return something different is skipped, so local state changes between two reads can select different rows under the same key.
 
   Answers that differ without any difference in callback results still collide, and with `USE_GAS_LEFT` the observed gas does not make a key unique per state. See [the characterized limits](CALL_PATTERN_LIMITS.md).
 - **Nested answers are only checked by the proof.** A successful nested call's `returnData` is not hashed, so only the proof guarantees each row's answer is right for its callback results. Two rows with identical inputs but different answers make the table invalid.
-- **Ordering between queued L2 transactions goes in the roots.** If transaction A fails, a later B still runs whenever its starting roots match, and the cursor moves past A. If B must run only after A, set B's `currentRoot` to A's `newRoot`.
 - **Keeping tables up to date is the node's job.** When state changes make a table's saved results wrong, the node must load a new one. Things to model:
   - Rows behind the cursor can never be used again; adding rows needs a new load.
   - A new L1 verification replaces the participating rollups' queues, and a new L2 load replaces both tables and resets the cursor.
@@ -35,7 +36,17 @@ What the node, builder, prover and deployment must handle themselves. These are 
   - Old rows stay in storage and getters still return them; only rows below `entriesLength` / `staticEntriesLength` are active.
   - A valid proof does not guarantee that every queued or immediate entry will actually be executed.
 - **Size limits belong to the composer, poster and node.** They must set maximum batch and array sizes, nesting depth, scan budgets, return-data limits and delivery obligations, and reject work outside them. The gas check is an estimate, not a resource bound.
-- **Edge case: retries cost extra gas.** When several rows match the same call (same call hash and, on L1, the same roots), EEZ tries them in order until one validates. Every rejected row is paid for: its work is undone but its gas is spent, and its callbacks run again afterwards. Roughly, a rejected row costs about 32k gas at the top level and 16k nested on L1 (31k and 9k on L2), plus about 20–27k per callback; skipping a non-matching row costs about 2.4k. So a budget that fits any single row can still fail if a wrong row is tried first. A top-level attempt that runs out of gas stops the search; a nested one moves to the next row, and if none validates the entry fails its final hash check. Tables without duplicate matches never pay this cost.
+- **Edge case: retries cost extra gas.** When several rows match the same call (same call hash and, on L1, the same roots), EEZ tries them in order until one validates. Every rejected row is paid for: its work is undone but its gas is spent, and its callbacks run again afterwards. Roughly, a rejected row costs about 32k gas at the top level and 16k nested on L1 (31k and 9k on L2), plus about 20–27k per callback; skipping a non-matching row costs about 2.4k. So a budget that fits any single row can still fail if a wrong row is tried first. A top-level attempt that runs out of gas stops the search, but running out deeper inside it moves on to the next row, so the caller's gas can change which row runs (see [Caveats](CAVEATS.md#gas)). If no nested row validates, the entry fails its final hash check. Tables without duplicate matches never pay this cost.
+
+#### L1
+
+- **Ordering between queued L2 transactions goes in the roots.** If transaction A fails, a later B still runs whenever its starting roots match, and the cursor moves past A. If B must run only after A, set B's `currentRoot` to A's `newRoot`.
+- **Alternatives for the same call let caller gas change the result.** If several entries are candidates for the same call (same `crossChainCallHash` and the same live roots), running out of gas deep inside one attempt moves on to the next match, so the caller's gas can change which one runs ([Caveats](CAVEATS.md#gas)). Every alternative must match the live state roots, so entries still run in order and none is skipped.
+
+#### L2
+
+- **Check each L2 transaction against the simulation.** The contract only checks that the entry that ran matches its own `rollingHash`, not that it is the entry the system planned. After each transaction, the system must confirm from `ExecutionConsumed` / `EntryExecuted` that the expected entries were consumed with the expected rolling hashes, and treat any difference as a failed execution.
+- **Never load alternatives for the same call.** If several entries are candidates for the same call (same `crossChainCallHash`), running out of gas deep inside one attempt moves on to the next match, so the caller's gas can change which one runs ([Caveats](CAVEATS.md#gas)). The system loads one table per transaction, with exactly one entry for each call the transaction makes, in order (a later call with the same `crossChainCallHash` gets its own next entry). If a different entry runs anyway, the check against the simulation (first bullet in this list) catches it.
 
 ## L2 funding and inventory
 
@@ -45,6 +56,6 @@ The node and circuit must define the opening balance, new funding, incoming payo
 
 ## Deployment and proof domains
 
-- **Proxy addresses.** CREATE2 uses the argument-free CrossChainProxy creation code with the manager as deployer. Compiler settings and source metadata change the init-code hash, even for comment-only edits. A deployment must pin its actual artifact and keep proxy addresses stable across upgrades, since balances, approvals and authentication depend on them.
+- **Proxy addresses.** Proxies are deployed with CREATE2 by EEZ (or EEZL2) from the creation code pinned in `CrossChainProxyBytecode` (the `v0.1.0-rc.3` build). Editing `CrossChainProxy.sol` does not move proxy addresses; changing the pinned bytes does. Keep addresses stable across upgrades, since balances, approvals and authentication depend on them.
 - **Initialization.** Reference Rollup sets its owner, threshold and keys in `initialize`; its constructor sets the immutable EEZ address and disables initializing the implementation. The ECDSA verifier sets its owner and signer in its constructor. Immutables can work behind delegatecall; check each concrete deployment.
 - **Proof domain.** Proof public inputs do not bind the chain ID, registry or protocol version, so separating deployments and freshness rules are external obligations.

@@ -782,7 +782,7 @@ contract EEZ is EEZBase, ExpectedL1ToL2CallTransient, VerifiedRollupsTransient {
     /// @notice Marks `rollupId` as verified this block and resets its queues.
     /// @dev Runs on every verify, including a second verify in the same block. The new batch
     ///      replaces this rollup's queues instead of appending to them: old entries are not
-    ///      deleted yet, since it's more optimal to overwrote those with next entries. Entries for this rollup that
+    ///      deleted, because overwriting them with the next entries is cheaper. Entries for this rollup that
     ///      sit in other rollups' queues are not affected; they stay usable while their
     ///      `currentRoot` values match the live roots.
     /// @param rollupId Rollup whose queues are reset.
@@ -906,10 +906,12 @@ contract EEZ is EEZBase, ExpectedL1ToL2CallTransient, VerifiedRollupsTransient {
     ///      and live `currentRoot` pins), each predicting a different outcome. They are tried in queue
     ///      order, each in its own `_attemptExecuteEntry` self-call: on a failure everything the attempt
     ///      did is undone and the next one is tried; the first that checks out wins. Application reverts
-    ///      are captured by the low-level call, so an attempt only fails with a manager error or out of
-    ///      gas. Empty revert data means out of gas: it is re-raised at once, so the caller's gas budget
-    ///      cannot skip a candidate. If every match fails, the last failure is re-raised; with no match
-    ///      at all, `ExecutionNotFound`.
+    ///      are captured by the low-level call, so an attempt only fails with an EEZ error or out of
+    ///      gas. Running out of gas in the attempt itself (empty revert data) stops the search.
+    ///      Running out deeper inside it fails with an EEZ error and the next match is tried, so the
+    ///      caller's gas can change which matching entry runs. Entries still run in the right order
+    ///      and none is skipped, because each one must match the live state roots.
+    ///      If every match fails, the last failure is re-raised; with no match at all, `ExecutionNotFound`.
     /// @param destRid The destination rollup whose queue / transient slot to consume from
     /// @param crossChainCallHash The `proxyEntryHash` the next entry must carry (`bytes32(0)` for an L2Tx)
     /// @return The entry's pre-computed return data
@@ -933,7 +935,7 @@ contract EEZ is EEZBase, ExpectedL1ToL2CallTransient, VerifiedRollupsTransient {
             // If it matches, try to execute that entry.
             try this._attemptExecuteEntry(destRid, i) {}
             catch (bytes memory reason) {
-                // Out of gas: stop rather than let the gas budget pick a later candidate.
+                // No revert reason means out of gas: stop and revert with empty data.
                 if (reason.length == 0) _revertWith(reason);
 
                 // Entry didn't execute properly: try the next match.

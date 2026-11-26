@@ -140,7 +140,7 @@ contract TableStitcher is TestHashes {
     }
 
     /// @notice Units must be loaded in execution order.
-    /// @dev Rejects tables with conflicting answers for identical inputs (see TableChecks).
+    /// @dev Checks nested and static rows on load. Mutable origin entries need the cursor from the sidecar walk.
     function loadUnit(
         uint64 chainId,
         uint8 kind,
@@ -315,7 +315,8 @@ contract TableStitcher is TestHashes {
                         );
                     }
                     _ctx[origin].active = false;
-                    if (l2Entry.success) _unitLiveCursor[originUnit] = pos + 1;
+                    _unitLiveCursor[originUnit] =
+                        TableChecks.nextL2OriginCursor(_unitEntries[originUnit], _unitLiveCursor[originUnit], pos);
                 }
             }
             _endRegions(nodeId);

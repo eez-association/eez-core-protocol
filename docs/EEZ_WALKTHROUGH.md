@@ -28,10 +28,10 @@ For the formal model, see [Core Protocol Specification](CORE_PROTOCOL_SPEC.md). 
 
 ## 2. Basic terms and execution paths
 
-The main actors are the composer, the proof systems, the two execution managers
+The main actors are the composer, the proof systems, the two EEZ contracts
 (EEZ on L1 and EEZL2 on each rollup), and the applications calling through proxies.
 A **cross-chain proxy** is a local contract representing an address on another chain.
-Calling it lets the local manager resolve the prepared remote call.
+Calling it lets the local EEZ contract resolve the prepared remote call.
 
 L1 has protocol rollup ID `0`; registered rollups have nonzero IDs. These registry IDs
 are separate from EVM chain IDs.
@@ -88,7 +88,7 @@ See [Execution Entry flow patterns](EXECUTION_ENTRY_SPEC.md#flow-patterns) for t
 ## 4. How proxies connect local and remote calls
 
 A `CrossChainProxy` represents one `(originalAddress, originalRollupId)` pair on
-its local manager. Anyone can ask the manager to create one. Creation records that
+its local EEZ contract. Anyone can ask EEZ to create one. Creation records that
 identity; it does not verify the remote contract's code or grant arbitrary authority.
 
 There are two uses of the same proxy mechanism:
@@ -96,14 +96,14 @@ There are two uses of the same proxy mechanism:
 - **Calling outward:** an L1 application calls the local proxy representing contract B on L2. The proxy forwards the application's caller identity, calldata, and value to L1's EEZ.
 - **Executing inward:** when EEZ executes a call from remote contract B into local contract C, it invokes C through B's local proxy. C sees `msg.sender = B's proxy`.
 
-Applications authenticate a remote caller through the proxy derived by the expected local manager for that caller's address and rollup ID. The remote address alone is insufficient. Same-network proxies are forbidden.
+Applications authenticate a remote caller through the proxy derived by the expected local EEZ contract for that caller's address and rollup ID. The remote address alone is insufficient. Same-network proxies are forbidden.
 
-The proxy dispatches `executeOnBehalf` directly only for its manager. Other callers, including callers with a colliding function selector, take the cross-chain path. Return bytes are unwrapped; revert bytes are forwarded.
+The proxy dispatches `executeOnBehalf` directly only for its EEZ contract. Other callers, including callers with a colliding function selector, take the cross-chain path. Return bytes are unwrapped; revert bytes are forwarded.
 
 ## 5. What an execution entry contains
 
 The counter example needs an entry on each side. The fields below describe what
-each manager executes locally and what it returns for the remote part.
+EEZ and EEZL2 each execute locally and what they return for the remote part.
 
 | Concept | L1 field | L2 field |
 | --- | --- | --- |
@@ -148,12 +148,12 @@ reverts the load and restores the previous table and cursor.
 
 ### Registration and posting
 
-Before participation, a rollup deploys its policy contract and registers it with EEZ. EEZ allocates an ID, stores the initial root and a zero ETH ledger balance, then calls the manager's registration callback with the original registrant. The reference Rollup requires that registrant to be its owner and permits registration once.
+Before participation, a rollup deploys its policy contract and registers it with EEZ. EEZ allocates an ID, stores the initial root and a zero ETH ledger balance, then calls the rollup contract's registration callback with the original registrant. The reference Rollup requires that registrant to be its owner and permits registration once.
 
 `postAndVerifyBatch` then follows this sequence:
 
 1. Check optional live-root assertions and structural constraints: ordering, registration, proof-system indices, entry membership, and prefix bounds.
-2. Ask each rollup manager to approve its selected proof-system subset and return its verification keys. The reference manager enforces its threshold and membership here.
+2. Ask each rollup contract to approve its selected proof-system subset and return its verification keys. The reference Rollup enforces its threshold and membership here.
 3. Verify one proof per listed proof system. Every proof must pass; a false result or verifier revert aborts the post.
 4. Mark participating rollups verified in the current block and replace their previous queues and cursors.
 5. Attempt the leading zero-hash L2Tx entries directly from calldata.
@@ -180,11 +180,11 @@ The two immediate-prefix counts and batch-level root assertions are **outside th
 - A codeless poster when remaining immediate entries require the meta hook (`MetaEntriesWithoutReceiver`).
 - Immediate static entries when no meta hook will run (`ImmediateStaticEntriesWithoutImmediateEntries`).
 
-Every listed proof system is verified, even one selected by no rollup, whose rollup/key accumulator remains zero. Setting the reference manager's threshold to zero does not permit proof-free posting: EEZ still requires a nonempty proof-system subset for every participating rollup.
+Every listed proof system is verified, even one selected by no rollup, whose rollup/key accumulator remains zero. Setting the reference Rollup's threshold to zero does not permit proof-free posting: EEZ still requires a nonempty proof-system subset for every participating rollup.
 
 ### Verification context and replay
 
-The reference manager's `getCustomData` supports no context, a specific available historical block hash, or current timestamp plus previous block hash. This is distinct from the same-block consumption gate. Explicit chain ID, EEZ address, and protocol version are absent from the proof domain; deployment separation and freshness are external responsibilities.
+The reference Rollup's `getCustomData` supports no context, a specific available historical block hash, or current timestamp plus previous block hash. This is distinct from the same-block consumption gate. Explicit chain ID, EEZ address, and protocol version are absent from the proof domain; deployment separation and freshness are external responsibilities.
 
 **Reposting and execution replay are distinct.** There is no consumed-proof nonce. A proof may be posted again while its verification policy, context, blob inputs, and any supplied root assertions remain valid. Same-block consumption gates do not make it single-use. Replay prevention across queue generations relies on rollup/prover rules: every successfully committed entry must advance at least one pinned root, and root management must not restore old roots. Solidity checks current-root equality but does not enforce those history rules. Restoring old roots can make old entries eligible again if the other checks pass. Even when stale entries cannot execute, an accepted repost still replaces queues and activates the same-block root-escape lock. See [Core §H.3](CORE_PROTOCOL_SPEC.md#h3-forward-scan-consumption) and [Caveats](CAVEATS.md).
 
@@ -217,7 +217,7 @@ Thus even the same logical cross-chain call can have different identity hashes a
 
 Valid proofs must exclude `CALL_NOT_FOUND` and `CALL_INSUFFICIENT_GAS` from expected hashes. Solidity cannot inspect an expected digest to enforce that policy. A surviving marker should cause a mismatch against an honest expectation, but ordinary enclosing reverts erase transient observations. Hash equality is not a standalone proof of remote truth or full delivery.
 
-Both managers reject a local callback targeting the executing manager's own address with `EEZDestinationForbidden`, including static callbacks. This check compares against the runtime manager address, which is the manager proxy address under delegatecall.
+EEZ and EEZL2 reject a local callback targeting their own address with `EEZDestinationForbidden`, including static callbacks. This check compares against the running contract's address, which is the EEZ (or EEZL2) proxy address under delegatecall.
 
 See [Core hash matrix](CORE_PROTOCOL_SPEC.md#c-action-hash-computation), [rolling hashes](CORE_PROTOCOL_SPEC.md#e-rolling-hash), and [Integration Boundaries](INTEGRATION_BOUNDARIES.md).
 
@@ -244,17 +244,17 @@ A missing nested mutable row has a specific application-visible outcome: `_consu
 
 ### Static reads
 
-A bounded self-call that attempts `TSTORE` detects static context and routes reads to `staticCrossChainCall`. The proxy reads `STATIC_CHECK_GAS` from its manager on each cross-chain routing call; the current cap is 1,000 and an implementation upgrade can change it.
+A bounded self-call that attempts `TSTORE` detects static context and routes reads to `staticCrossChainCall`. The proxy reads `STATIC_CHECK_GAS` from its EEZ contract on each cross-chain routing call; the current cap is 1,000 and an implementation upgrade can change it.
 
 Top-level static reads use a separate pool. L1 matches call identity, destination, and live root pins; L2 matches identity and `expectedEntryIndex == entryIndex`. Both top-level paths require tables from the current local block. Nested reads use the active entry's expected-call table. Static callbacks require predeployed proxies, zero value, static mode, and no rollback span. Their result hash is a separate untagged accumulator, starting at zero.
 
-**Static candidate selection.** Both managers try candidates in order, skipping those whose callback-result hashes mismatch and using the first hash-valid result. This works for top-level and nested reads. For example, a remote `quote()` that calls back to a local `rate()` can return 1, then 2 after a local write, without advancing a cursor or changing the host rolling hash: the two rows have different expected callback-result hashes. A hash-valid cached revert is terminal; structural or gas-preflight errors also revert immediately rather than trying another candidate. Exhaustion reverts `ExecutionNotFound()` on L1 or `EntryNotFound(hash, callGas)` on L2. The latter supports the observed-gas [probe recipe](../test/GasProbe.t.sol).
+**Static candidate selection.** EEZ and EEZL2 both try candidates in order, skipping those whose callback-result hashes mismatch and using the first hash-valid result. This works for top-level and nested reads. For example, a remote `quote()` that calls back to a local `rate()` can return 1, then 2 after a local write, without advancing a cursor or changing the host rolling hash: the two rows have different expected callback-result hashes. A hash-valid cached revert is terminal; structural or gas-preflight errors also revert immediately rather than trying another candidate. Exhaustion reverts `ExecutionNotFound()` on L1 or `EntryNotFound(hash, callGas)` on L2. The latter supports the observed-gas [probe recipe](../test/GasProbe.t.sol).
 
 Builders must reject or restructure conflicting answers that share the lookup context and validating callback hash, including gas-sensitive results with empty callback arrays. Trying rejected candidates also spends gas and can exhaust a budget that fits either candidate alone. See the [static-read examples](STATIC_ENTRY.md#44-local-writes-between-identical-static-reads) and [remaining call-pattern limits](CALL_PATTERN_LIMITS.md).
 
 ### Mutable retries
 
-Both managers try every matching mutable row in order, each in an isolated self-call. Any failure rolls the attempt back and moves on: every candidate is proven and only manager code can revert an attempt, so whatever runs passed every check. So a revert followed by a local write and an identical retry skips the outdated row and can validate the correct one in the same invocation. A top-level attempt that runs out of gas stops the scan. If every match fails, the last failure is re-raised; with no match, the call reverts `ExecutionNotFound()` (L1) / `EntryNotFound(hash, callGas)` (L2). A nested miss folds one `CALL_NOT_FOUND`. The [characterization tests](../test/EEZExpressiveness.t.sol) cover these retries on both chains.
+EEZ and EEZL2 both try every matching mutable row in order, each in an isolated self-call. Any failure rolls the attempt back and moves on: every candidate is proven and only an EEZ error can revert an attempt, so whatever runs passed every check. So a revert followed by a local write and an identical retry skips the outdated row and can validate the correct one in the same invocation. A top-level attempt that runs out of gas stops the scan; running out deeper inside it moves on to the next row, so the caller's gas can change which row runs. On L1 the state roots still keep entries in order and stop any from being skipped; on L2 this must never happen, because the system loads one table per transaction. If every match fails, the last failure is re-raised; with no match, the call reverts `ExecutionNotFound()` (L1) / `EntryNotFound(hash, callGas)` (L2). A nested miss folds one `CALL_NOT_FOUND`. The [characterization tests](../test/EEZExpressiveness.t.sol) cover these retries on both chains.
 
 Successful nested rows return a saved answer that is not folded into `NESTED_END`; instead each row's `rollingHash` checkpoint (after `NESTED_BEGIN` and its callbacks) must match. Retry can therefore validate any row whose checkpoint matches, so every expected call's answer must be correct for its own inputs. See [builder and prover duties](INTEGRATION_BOUNDARIES.md#builder-and-prover) and [call-pattern limits](CALL_PATTERN_LIMITS.md).
 
@@ -298,13 +298,13 @@ EEZ intentionally permits nested proxy execution. It separately blocks `postAndV
 
 On L1, entry validation restricts local call sources and the routed destination to the entry's proven rollup set. Runtime checks restrict nested targets to that set. These checks limit which remote identities an entry can exercise; they do not replace application authorization. EEZL2 has no equivalent per-entry proven-rollup set. It relies on the trusted system's tables and node/prover policy, while retaining proxy authorization, lookup, and execution checks.
 
-There is no manager-handoff API for an existing rollup ID, but a registered proxy manager can be upgraded without changing that address. Reference owner operations can change future verification policy. Direct root escape is blocked during active execution and after that rollup has been verified in the current block. Before verification, it can invalidate prepared entries' root assumptions; restoring an old root can reopen replay eligibility as described in §6. `setRoot` emits `RootUpdated` and leaves `etherBalance` unchanged. See [Multi-Prover Specification](MULTI_PROVER_SPEC.md) and [Caveats](CAVEATS.md).
+There is no API to hand an existing rollup ID to another rollup contract, but a registered rollup contract behind an upgradeable proxy can be upgraded without changing that address. Reference owner operations can change future verification policy. Direct root escape is blocked during active execution and after that rollup has been verified in the current block. Before verification, it can invalidate prepared entries' root assumptions; restoring an old root can reopen replay eligibility as described in §6. `setRoot` emits `RootUpdated` and leaves `etherBalance` unchanged. See [Multi-Prover Specification](MULTI_PROVER_SPEC.md) and [Caveats](CAVEATS.md).
 
 ### Upgrades and proxy address continuity
 
-Cross-chain proxy addresses are deterministic through CREATE2. Proxy addresses depend on the manager address and actual creation bytecode, including compiler/metadata settings. Changing the init-code hash during an upgrade changes predicted addresses: with unchanged authorization storage, existing proxies remain authorized, while `getOrCreateCrossChainProxy` can deploy another proxy for the same remote pair at its new address. Existing balances, approvals, and application authentication therefore depend on preserving address continuity. The [upgrade scripts](../deployment/README.md#upgrades) check the init-code hash. Deployments must pin their actual artifacts and check compatibility across upgrades. Proxies also expose their own local code and balance to introspection. See [Core §B.3](CORE_PROTOCOL_SPEC.md#b3-crosschainproxysol) and [Caveats](CAVEATS.md).
+Cross-chain proxy addresses are deterministic through CREATE2. Proxy addresses depend on the EEZ (or EEZL2) address and the proxy creation bytecode pinned in `CrossChainProxyBytecode`. Changing the init-code hash during an upgrade changes predicted addresses: with unchanged authorization storage, existing proxies remain authorized, while `getOrCreateCrossChainProxy` can deploy another proxy for the same remote pair at its new address. Existing balances, approvals, and application authentication therefore depend on preserving address continuity. The [upgrade scripts](../deployment/README.md#upgrades) check the init-code hash. Deployments must pin their actual artifacts and check compatibility across upgrades. Proxies also expose their own local code and balance to introspection. See [Core §B.3](CORE_PROTOCOL_SPEC.md#b3-crosschainproxysol) and [Caveats](CAVEATS.md).
 
-The [upgrade scripts](../deployment/Upgrade.s.sol) check configured immutable values and manager proxy init-code hashes where applicable, but do not validate storage layouts. These are script checks: a ProxyAdmin owner can call `upgradeAndCall` directly without them. Review each authority, replacement implementation, migration, and address-continuity requirement; the Rollup's owner, keys, threshold, and registered ID are persistent state rather than implementation immutables.
+The [upgrade scripts](../deployment/Upgrade.s.sol) check configured immutable values and the EEZ/EEZL2 proxy init-code hashes where applicable, but do not validate storage layouts. These are script checks: a ProxyAdmin owner can call `upgradeAndCall` directly without them. Review each authority, replacement implementation, migration, and address-continuity requirement; the Rollup's owner, keys, threshold, and registered ID are persistent state rather than implementation immutables.
 
 ## 11. Events, blobs and tooling
 
@@ -318,7 +318,7 @@ To reconstruct execution, retain committed receipts, decoded posting/load inputs
 
 EEZ commits selected blob hashes and batch calldata into the proof input. It does not parse the blob message stream inside the core contract. The prover must connect that data to valid execution.
 
-The [blob format](blobs/BLOB_FORMAT_SPEC.md) describes version `00`, call/return messages, transaction boundaries, and snapshot/revert regions. The [blob/table framework](../script/blob/README.md) translates scenarios into tables and back, then exercises managers with scripted actors. Its translator has narrower supported shapes than the byte codec. The [scenario catalog](../test/blob/SCENARIO_CATALOG.md) provides concrete test tables. Cases 12, 13, and 15 deliberately attempt reverted L2 deliveries and advance synthetic roots to exercise rollback mechanics. With the current prover, the corresponding failed or subsequently reverted L1-to-L2 calls are lookups: no L2 delivery occurs and no L2 state or root change results from those calls. The synthetic harness behavior is not a production protocol conflict.
+The [blob format](blobs/BLOB_FORMAT_SPEC.md) describes version `00`, call/return messages, transaction boundaries, and snapshot/revert regions. The [blob/table framework](../script/blob/README.md) translates scenarios into tables and back, then exercises EEZ and EEZL2 with scripted actors. Its translator has narrower supported shapes than the byte codec. The [scenario catalog](../test/blob/SCENARIO_CATALOG.md) provides concrete test tables. Cases 12, 13, and 15 deliberately attempt reverted L2 deliveries and advance synthetic roots to exercise rollback mechanics. With the current prover, the corresponding failed or subsequently reverted L1-to-L2 calls are lookups: no L2 delivery occurs and no L2 state or root change results from those calls. The synthetic harness behavior is not a production protocol conflict.
 
 The [compressed integer codec](blobs/U256_COMPRESSED_CODEC.md) and [future blob optimizations](blobs/FUTURE_OPTIMIZATIONS.md) describe future format options; they are not the current wire format.
 
@@ -331,14 +331,14 @@ The [compressed integer codec](blobs/U256_COMPRESSED_CODEC.md) and [future blob 
 | [EEZ.sol](../src/EEZ.sol) | L1 registry, roots, per-rollup ETH ledger, batch verification, queues, and execution. Start at `postAndVerifyBatch`. |
 | [EEZL2.sol](../src/L2/EEZL2.sol) | L2 table loading, incoming delivery, and proxy-driven execution. Start at `loadExecutionTable` and `executeIncomingCrossChainCall`. |
 | [EEZBase.sol](../src/base/EEZBase.sol) | Shared proxy creation/authorization, call hashes, rolling-hash helpers, gas estimates, and rollback-result decoding. |
-| [CrossChainProxy.sol](../src/base/CrossChainProxy.sol) | Represents a remote address locally; routes application calls into its manager and manager-driven calls into local targets. |
+| [CrossChainProxy.sol](../src/base/CrossChainProxy.sol) | Represents a remote address locally; routes application calls into its EEZ contract and EEZ-driven calls into local targets. |
 | [ExpectedL1ToL2CallTransient.sol](../src/base/ExpectedL1ToL2CallTransient.sol) | Serializes the expected nested-call table of the leading immediate L2Tx entry currently executing. Meta-hook and deferred entries use their stored tables instead. |
 | [VerifiedRollupsTransient.sol](../src/base/VerifiedRollupsTransient.sol) | Holds the active L1 entry's allowed rollup set. A nonempty set also marks execution as active. |
 | [Rollup.sol](../src/rollupContract/Rollup.sol) | Reference policy contract for one rollup: owner, accepted proof systems, verification keys, threshold, L1 context, and root escape. |
 | [ECDSAProofSystem.sol](../src/proofSystems/ECDSAProofSystem.sol) | Temporary signature-based verifier. An authorized signer attests the raw public-input digest; this implementation does not prove EVM execution cryptographically. |
 | [EEZProxy.sol](../src/proxy/EEZProxy.sol) | Transparent upgradeable proxy used for EEZ and EEZL2. Their initial persistent state is zero and constructor configuration is held in implementation immutables, so these proxies use empty initialization data. |
 | [IEEZRegistry.sol](../src/interfaces/IEEZRegistry.sol) | Minimal `setRoot` interface used by the reference Rollup to call EEZ. |
-| [Deployment and upgrades](../deployment/README.md) | Deploys EEZ and EEZL2 through EEZProxy, and Rollup through a standard TransparentUpgradeableProxy with atomic initialization. Integrations use the manager proxy addresses. |
+| [Deployment and upgrades](../deployment/README.md) | Deploys EEZ and EEZL2 through EEZProxy, and Rollup through a standard TransparentUpgradeableProxy with atomic initialization. Integrations use the EEZ and EEZL2 proxy addresses. |
 
 The data structures live in [IEEZ.sol](../src/interfaces/IEEZ.sol) and [IEEZL2.sol](../src/interfaces/IEEZL2.sol). The extension boundaries are [IRollupContract](../src/interfaces/IRollup.sol), [IProofSystem](../src/interfaces/IProofSystem.sol), [IMetaCrossChainReceiver](../src/interfaces/IMetaCrossChainReceiver.sol), and the proxy forwarding ABI [ICrossChainProxy](../src/interfaces/ICrossChainProxy.sol).
 
