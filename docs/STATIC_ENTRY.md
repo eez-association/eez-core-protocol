@@ -158,7 +158,7 @@ see [call-pattern limits](CALL_PATTERN_LIMITS.md).
    `CALL_NOT_FOUND` divergence, so it reverts directly). A reentrant mutable CALL no-match
    instead folds the tag and returns success with empty bytes. Against an honest expected
    hash it causes `RollingHashMismatch` only if the marker survives to validation; an
-   ordinary enclosing revert can erase it. See [the reverted-probe caveat](CAVEATS.md#edge-cases).
+   ordinary enclosing revert can erase it. See [the reverted-probe caveat](CAVEATS.md#reading-proxy-call-results).
 
 **Reverted reentrant call** — `_consumeNestedCall` → `_attemptNestedCall`, `success == false`
 row:

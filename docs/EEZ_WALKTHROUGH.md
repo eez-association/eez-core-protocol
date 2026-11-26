@@ -240,7 +240,7 @@ The deliberate span uses `ContextResult(rollingHash, reentrantConsumed)` to carr
 
 The table describes paths that reach their final checks. A nested execution can instead fail earlier with a runtime validation error, or fail its sub-hash check. An application can catch that revert, and the outer entry can still commit if its surviving observations match. Outer success does not establish completion of every erased nested frame. See [intermediate-revert tests](../test/EEZIntermediateRevert.t.sol) and the [builder/prover responsibilities](INTEGRATION_BOUNDARIES.md#builder-and-prover).
 
-A missing nested mutable row has a specific application-visible outcome: `_consumeNestedCall` records `CALL_NOT_FOUND` and returns success with empty bytes. An enclosing application frame can then revert, erasing that marker while passing the apparent success through its revert data. A caller that catches it must not treat that result as proven remote approval. Top-level mutable and static misses revert immediately. The [reverted-probe caveat](CAVEATS.md#edge-cases) describes the accepted boundary.
+A missing nested mutable row has a specific application-visible outcome: `_consumeNestedCall` records `CALL_NOT_FOUND` and returns success with empty bytes. An enclosing application frame can then revert, erasing that marker while passing the apparent success through its revert data. A caller that catches it must not treat that result as proven remote approval. Top-level mutable and static misses revert immediately. The [reverted-probe caveat](CAVEATS.md#reading-proxy-call-results) describes the accepted boundary.
 
 ### Static reads
 
@@ -256,7 +256,7 @@ Builders must reject or restructure conflicting answers that share the lookup co
 
 Both managers try every matching mutable row in order, each in an isolated self-call. Any failure rolls the attempt back and moves on: every candidate is proven and only manager code can revert an attempt, so whatever runs passed every check. So a revert followed by a local write and an identical retry skips the outdated row and can validate the correct one in the same invocation. A top-level attempt that runs out of gas stops the scan. If every match fails, the last failure is re-raised; with no match, the call reverts `ExecutionNotFound()` (L1) / `EntryNotFound(hash, callGas)` (L2). A nested miss folds one `CALL_NOT_FOUND`. The [characterization tests](../test/EEZExpressiveness.t.sol) cover these retries on both chains.
 
-Successful nested rows return a saved answer that is not folded into `NESTED_END`; instead each row's `rollingHash` checkpoint (after `NESTED_BEGIN` and its callbacks) must match. Retry can therefore validate any row whose checkpoint matches, so every expected call's answer must be correct for its own inputs. See [Call-pattern limits](CALL_PATTERN_LIMITS.md#1-mutable-call-revert-local-write-identical-retry) for the examples and validation scope, and [Caveats](CAVEATS.md#delivery-and-execution-semantics) for current support limits.
+Successful nested rows return a saved answer that is not folded into `NESTED_END`; instead each row's `rollingHash` checkpoint (after `NESTED_BEGIN` and its callbacks) must match. Retry can therefore validate any row whose checkpoint matches, so every expected call's answer must be correct for its own inputs. See [builder and prover duties](INTEGRATION_BOUNDARIES.md#builder-and-prover) and [call-pattern limits](CALL_PATTERN_LIMITS.md).
 
 ## 9. ETH accounting
 
@@ -355,7 +355,7 @@ Read the interfaces, then CrossChainProxy and EEZBase, then follow `postAndVerif
 | L2 loading, consumption, and rollback | [EEZL2 tests](../test/EEZL2.t.sol), [L2 coverage cases](../test/EEZL2Coverage.t.sol), [recovery](../test/EEZL2Recovery.t.sol) |
 | Proxy identity, selector behavior, and forbidden destinations | [ProxyBehavior](../test/ProxyBehavior.t.sol), [EEZDestination](../test/EEZDestination.t.sol) |
 | Static matching and gas policies | [static lookup](../test/EEZStaticLookup.t.sol), [L2 cursor pins](../test/EEZL2StaticCursor.t.sol), [L2 local writes](../test/EEZL2StaticLocalWrite.t.sol), [gas budgets](../test/CallGasBudget.t.sol), [gas probes](../test/GasProbe.t.sol) |
-| Supported retries and caught validation errors | [call-pattern limits](CALL_PATTERN_LIMITS.md), [EEZExpressiveness](../test/EEZExpressiveness.t.sol), [EEZIntermediateRevert](../test/EEZIntermediateRevert.t.sol), [builder/prover responsibilities](INTEGRATION_BOUNDARIES.md#builder-and-prover) |
+| Supported retries and caught validation errors | [executeCrossChainCall rules](CORE_PROTOCOL_SPEC.md#executecrosschaincall), [EEZExpressiveness](../test/EEZExpressiveness.t.sol), [EEZIntermediateRevert](../test/EEZIntermediateRevert.t.sol), [builder/prover responsibilities](INTEGRATION_BOUNDARIES.md#builder-and-prover) |
 | Manual transient storage | [expected-call serializer](../test/ExpectedL1ToL2CallTransient.t.sol), [allowed-rollup set](../test/VerifiedRollupsTransient.t.sol) |
 | Registration, policy, and signatures | [registration](../test/rollupContract/Registration.t.sol), [Rollup](../test/rollupContract/Rollup.t.sol), [ECDSA](../test/ECDSAProofSystem.t.sol), [block binding](../test/BlockNumberBinding.t.sol) |
 | Deployment and upgrade authority, state, and address continuity | [deployment guide](../deployment/README.md), [deployment tests](../test/deployment/) |

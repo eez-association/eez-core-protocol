@@ -192,7 +192,7 @@ consumers gate on `lastVerifiedBlock == block.number`. Appends overwrite retaine
   success with empty bytes. Against an honest expected hash, a marker that survives to
   validation causes `RollingHashMismatch`; an ordinary enclosing revert can erase it.
   `ContextResult` preserves the hash across an explicit rollback span. See the
-  [reverted-probe caveat](CAVEATS.md#edge-cases). Static lookup retries candidates whose
+  [reverted-probe caveat](CAVEATS.md#reading-proxy-call-results). Static lookup retries candidates whose
   callback-result hashes mismatch, without advancing a cursor; exhaustion instead
   reverts `ExecutionNotFound`. Same-key alternatives support local writes between reads
   ([STATIC_ENTRY §4.4](STATIC_ENTRY.md#44-local-writes-between-identical-static-reads)).
