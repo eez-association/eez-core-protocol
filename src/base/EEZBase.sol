@@ -439,9 +439,9 @@ abstract contract EEZBase is IEEZ {
     /// @notice Checks a conservative estimated budget before dispatching to a proxy.
     /// @dev callGas == 0 skips the check and forwards available gas, subject to EVM forwarding limits.
     ///      Check after encoding the payload and resolving the proxy. Retain the conservative
-    ///      two-hop allowance even though proxy work now falls inside callGas. This is not a
-    ///      guarantee of full forwarding or completion: account creation, manager-side result
-    ///      processing and remaining entry work are not covered. Value calls retain EVM stipend rules.
+    ///      two-hop allowance even though proxy work falls inside callGas. This is not a
+    ///      guarantee of completion, but it adds a mechanism to force the correct execution
+    ///      of a call if enough gas is set.
     /// @param callGas Requested whole proxy-call budget; zero bypasses the budget check.
     /// @param payloadLength Byte length of the already-encoded proxy forwarding payload.
     /// @param value Ether value forwarded, used to estimate transfer overhead.

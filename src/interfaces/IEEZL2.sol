@@ -32,7 +32,7 @@ pragma solidity 0.8.34;
 struct CrossChainCall {
     uint16 revertNextNCalls; // number of consecutive calls (this one included) to revert after being executed; 0 = none. Used when the revert is triggered on the other chain (the calls ran, but were rolled back on the source's network)
     bool isStatic; // whether to execute via STATICCALL (read-only, no value)
-    uint64 gas; // manager-to-proxy gas budget, including proxy overhead and target execution; 0 = uncapped
+    uint64 gas; // gas limit for the target call; 0 = forward all remaining gas
     address sourceAddress; // originating address on the source rollup
     uint64 sourceRollupId; // originating rollup
     address targetAddress; // call target on this L2
@@ -44,8 +44,7 @@ struct CrossChainCall {
 ///         rollup during execution — resolved locally against the current execution entry.
 ///         `expectedOutgoingHash` is `keccak256(crossChainCallHash, _rollingHash)`: the call hash
 ///         folds the whole call's params (`isStatic`, target rollup, ...), and the `_rollingHash`
-///         at the fire point pins the execution position. Repeated calls with no fold in between
-///         (local writes, rolled-back frames) share a key.
+///         at the fire point pins the execution position.
 /// @dev Resolving a match runs its `incomingCalls` and checks the resulting hash against `rollingHash`;
 ///      if the attempt fails, the next matching expected call is tried. Once one validates:
 ///        - successful call: NESTED_END is folded and `returnData` is returned;
@@ -54,7 +53,7 @@ struct CrossChainCall {
 struct ExpectedOutgoingCrossChainCall {
     bytes32 expectedOutgoingHash; // position key: keccak256(crossChainCallHash, expectedRollingHash)
     CrossChainCall[] incomingCalls; // calls this outgoing call makes back into this L2, run in order; a failed _hasEnoughCallGas check stops the array and marks the rolling hash
-    bytes32 rollingHash; // expected hash once `incomingCalls` have run. Static read: untagged fold of their results starting from 0. State-changing call (success or revert): the entry's `_rollingHash` after NESTED_BEGIN and these calls, before NESTED_END
+    bytes32 rollingHash; // expected hash after running `incomingCalls`. Static call: hash of their results only, starting from 0. Other calls: the entry's running `_rollingHash` at that point, including this call's start marker and its sub-calls but not its end marker
     bool success; // indicates whether the reentrant call returns or reverts
     bytes returnData; // pre-computed return value (revert payload when !success)
 }
@@ -62,18 +61,16 @@ struct ExpectedOutgoingCrossChainCall {
 /// @notice A pre-computed TOP-LEVEL execution entry. When `success` is true the top-level call returns
 ///         `returnData` (`executeCrossChainCall`); when false the entry is run, verified, then reverted with
 ///         `returnData` so all of its state effects roll back (the caller may try/catch). A top-level
-///         STATICCALL is a `StaticExecutionEntryL2` instead. A zero `proxyEntryHash` loads but never
-///         matches: L2 consumption compares a computed call hash (`executeL2Txs` is L1-only).
+///         STATICCALL is a `StaticExecutionEntryL2` instead.
 /// @dev `expectedOutgoingCalls[]` is the entry's SINGLE reentrant table: every reentrant call fired
 ///      anywhere during the entry resolves against it — including one fired by a sub-call inside a
 ///      reentrant frame, since an `ExpectedOutgoingCrossChainCall` cannot carry a child table of
-///      its own (Solidity forbids recursive structs). Calls from different nesting levels cannot collide:
-///      each key folds the `_rollingHash` at its fire point (a rolled-back frame can restore an earlier key).
+///      its own (Solidity forbids recursive structs).
 struct ExecutionEntry {
-    bytes32 proxyEntryHash; // inbound call hash (crossChainCallHash); zero loads but never matches
+    bytes32 proxyEntryHash; // inbound call hash (crossChainCallHash);
     CrossChainCall[] incomingCalls; // incoming calls to be executed, run in order; reentrant frames (nested outgoing calls) carry their own sub-arrays
     ExpectedOutgoingCrossChainCall[] expectedOutgoingCalls; // pre-computed results for reentrant outgoing calls (successful, static, and reverted — one table)
-    bytes32 rollingHash; // expected hash after all surviving calls and nesting boundaries; a successful nested call's returnData is not folded
+    bytes32 rollingHash; // expected hash after all executed non reverted calls and expected calls
     bool success; // indicates whether the entry returns or reverts
     bytes returnData; // return data of the whole execution (revert payload when !success)
 }

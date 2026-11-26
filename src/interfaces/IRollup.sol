@@ -39,11 +39,12 @@ interface IRollupContract {
         view
         returns (bytes32[] memory vkeys);
 
-    /// @notice Returns the opaque custom data committed into this rollup's shared proof input.
-    /// @dev EEZ passes this rollup's own builderData without interpreting it. Only the returned
-    ///      bytes are bound by EEZ, so include every input and context the proof must distinguish.
-    ///      Implementations define supported values and must reject context they cannot resolve.
-    /// @param builderData Builder-supplied per-rollup input, interpreted by this manager.
+    /// @notice Returns rollup-specific data that EEZ adds to this rollup's proof public input.
+    /// @dev EEZ forwards `builderData` without reading it and commits only the returned bytes, so
+    ///      they must contain everything the proof depends on. Typical uses: L1 block context
+    ///      (e.g. `block.timestamp`, a `blockhash`) or state from another contract, such as the
+    ///      latest message root of an async bridge. Reject any `builderData` that cannot be resolved.
+    /// @param builderData Per-rollup input chosen by the batch builder; its meaning is defined by this rollup contract.
     /// @return customData Rollup-defined context bytes committed into the shared public input.
     function getCustomData(bytes32 builderData) external view returns (bytes memory customData);
 }
