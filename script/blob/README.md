@@ -55,7 +55,8 @@ Framework core (this folder, `script/blob/`):
 | `ScenarioStore.sol` | The IR — a stored call forest; messages→IR parser and IR→messages emitter |
 | `TableGenerator.sol` | **Blob → Table**: walks the forest once and builds the L1 batch entries (L2Tx hosts, origin entries, static pool, state-delta ledger, ether invariant) and each L2's units (origin groups / inbound deliveries), simulating every chain's rolling hash exactly |
 | `TableStitcher.sol` | **Table → Blob**: rebuilds the forest from tables + sidecar, matching reentrant rows by their content-addressed keys against a re-simulated live hash, and cross-checking every stored `rollingHash` |
-| `ScriptedActor.sol` | Programmable stand-in for application contracts; performs the real nested proxy calls and asserts returns in-flight |
+| `TableChecks.sol` | Rejects tables with conflicting answers for identical inputs (same lookup inputs and checkpoint, different answer); run by the generator after `generate` and by the stitcher on load |
+| `ScriptedActor.sol` | Programmable stand-in for application contracts; performs the real nested proxy calls and asserts returns in-flight. An invocation runs the first queued program for its calldata whose steps match; static answers are keyed by the actor's running program step, so a read can answer differently at different steps |
 | `BlobTranslator.sol` | One-call facade: blob ⇄ byte stream ⇄ tables (each direction a single function — see below) |
 | `BlobConstants.sol` | Shared scalar vocabulary: unit kinds, root kinds, actor step kinds, sentinels, `MAX_CALL_DEPTH`, `blobGenesisRoot` |
 | `BlobSidecar.sol` | The sidecar's data model (per-tx metadata, static call fields, sub-read results, chain ops) — shared by stitcher, translator, and harness |

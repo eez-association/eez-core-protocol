@@ -13,6 +13,7 @@ import {TestHashes} from "../../test/TestHashes.sol";
 import {ScenarioStore, CallParams, RevertRegion} from "./ScenarioStore.sol";
 import {SidecarTx, SidecarStatic, SidecarStaticResult, SidecarChainOp} from "./BlobSidecar.sol";
 import {CallShapes} from "./CallShapes.sol";
+import {TableChecks} from "./TableChecks.sol";
 import {UNIT_KIND_ORIGIN_GROUP, UNIT_KIND_INBOUND, ROOT_KIND_STATIC, NO_NODE, NO_CHAIN} from "./BlobConstants.sol";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -127,7 +128,9 @@ contract TableStitcher is TestHashes {
     //  parent-DFS order), callGas rows in execution (DFS) order per key.
     // ──────────────────────────────────────────────
 
+    /// @dev Rejects tables with conflicting answers for identical inputs (see TableChecks).
     function loadL1(ExecutionEntry[] calldata entries, StaticExecutionEntry[] calldata statics) external {
+        TableChecks.checkL1(entries, statics);
         for (uint256 i = 0; i < entries.length; i++) {
             _l1Entries.push(entries[i]);
         }
@@ -137,6 +140,7 @@ contract TableStitcher is TestHashes {
     }
 
     /// @notice Units must be loaded in execution order.
+    /// @dev Rejects tables with conflicting answers for identical inputs (see TableChecks).
     function loadUnit(
         uint64 chainId,
         uint8 kind,
@@ -145,6 +149,7 @@ contract TableStitcher is TestHashes {
     )
         external
     {
+        TableChecks.checkL2(entries, statics);
         uint256 idx = _unitChain.length;
         _unitChain.push(chainId);
         _unitKind.push(kind);

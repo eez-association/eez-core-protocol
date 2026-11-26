@@ -10,14 +10,16 @@ pragma solidity ^0.8.28;
 //  the node's children — and finally returns (or reverts with) the node's
 //  return data, raw.
 //
-//  Programs are queued PER CALLDATA HASH: an entry whose program ends in a
-//  revert rolls the queue cursor back with the rest of the state, and only an
-//  identical later call would re-run it — which is exactly the repeatable
-//  behavior a reverting entry has on-chain.
+//  Programs are queued PER CALLDATA HASH. An invocation tries the queued
+//  programs from the queue cursor in order, each in a self-call, and runs the
+//  first whose steps all match. A rolled-back invocation rolls the cursor back
+//  with it, so a later identical call can select a different program.
 //
 //  Static reads can't touch the queue (view context), so they resolve from a
-//  calldata-keyed result map; STATICCALL context is detected with the same
-//  transient-store probe `CrossChainProxy` uses.
+//  result map keyed by (actor position, calldata). The position is the program
+//  and step the actor is running (zero when idle), so a read can answer
+//  differently between steps of the running program. STATICCALL context is
+//  detected with the same transient-store probe `CrossChainProxy` uses.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import {
@@ -43,7 +45,7 @@ contract ScriptedActor {
     /// @dev A Snapshot span self-call ended without the ForcedRevert sentinel AND
     ///      without an inner failure to bubble (it returned successfully).
     error SpanDidNotRevert();
-    error UnknownStaticRead(address actor, bytes data);
+    error UnknownStaticRead(address actor, bytes32 position, bytes data);
 
     struct Step {
         uint8 kind;
@@ -65,7 +67,7 @@ contract ScriptedActor {
     mapping(bytes32 => uint256[]) internal _queue; // calldata hash → program ids, FIFO
     mapping(bytes32 => uint256) internal _queueCursor;
 
-    mapping(bytes32 => bool) internal _staticKnown; // calldata hash → static read result
+    mapping(bytes32 => bool) internal _staticKnown; // (position, calldata) key → static read result
     mapping(bytes32 => bool) internal _staticReverts;
     mapping(bytes32 => bytes) internal _staticReturns;
     mapping(bytes32 => Step[]) internal _staticSteps; // sub-reads performed before answering
@@ -75,12 +77,14 @@ contract ScriptedActor {
     uint256 public execCount;
 
     uint256 transient _staticDetector;
+    bytes32 transient _position; // positionKey of the running program step; zero when idle
 
     // ──────────────────────────────────────────────
     //  Programming (harness)
     // ──────────────────────────────────────────────
 
     /// @notice Queues a program for invocations carrying `invokeData` (empty for `drive()`).
+    /// @return id The program id, used to build `positionKey`s for its steps.
     function addProgram(
         bytes calldata invokeData,
         Step[] calldata steps,
@@ -88,8 +92,9 @@ contract ScriptedActor {
         bytes calldata finalData
     )
         external
+        returns (uint256 id)
     {
-        uint256 id = _programs.length;
+        id = _programs.length;
         _programs.push(Program({finalRevert: finalRevert, finalData: finalData}));
         for (uint256 i = 0; i < steps.length; i++) {
             _steps[id].push(steps[i]);
@@ -97,8 +102,14 @@ contract ScriptedActor {
         _queue[keccak256(invokeData)].push(id);
     }
 
-    function setStaticResult(bytes calldata data, bool success, bytes calldata ret) external {
-        bytes32 k = keccak256(data);
+    /// @notice The position an actor is at while running step `stepIndex` of program `programId`.
+    function positionKey(uint256 programId, uint256 stepIndex) public pure returns (bytes32) {
+        return keccak256(abi.encode(programId, stepIndex));
+    }
+
+    /// @notice Sets the answer to a static read of `data` while the actor is at `position`.
+    function setStaticResult(bytes32 position, bytes calldata data, bool success, bytes calldata ret) external {
+        bytes32 k = _staticKey(position, data);
         _staticKnown[k] = true;
         _staticReverts[k] = !success;
         _staticReturns[k] = ret;
@@ -107,8 +118,16 @@ contract ScriptedActor {
     /// @notice Like `setStaticResult`, but the actor first performs `steps` (static
     ///         proxy reads only — the invocation context is a STATICCALL) and asserts
     ///         each result before answering.
-    function setStaticProgram(bytes calldata data, Step[] calldata steps, bool success, bytes calldata ret) external {
-        bytes32 k = keccak256(data);
+    function setStaticProgram(
+        bytes32 position,
+        bytes calldata data,
+        Step[] calldata steps,
+        bool success,
+        bytes calldata ret
+    )
+        external
+    {
+        bytes32 k = _staticKey(position, data);
         _staticKnown[k] = true;
         _staticReverts[k] = !success;
         _staticReturns[k] = ret;
@@ -156,6 +175,14 @@ contract ScriptedActor {
         revert ForcedRevert();
     }
 
+    /// @notice Self-call target for one program attempt: runs all its steps and
+    ///         reverts with the first mismatch, undoing the attempt.
+    function runProgramSteps(uint256 programId) external {
+        require(msg.sender == address(this), "ScriptedActor: attempt is internal");
+        execCount++;
+        _runSteps(programId, 0, _steps[programId].length);
+    }
+
     // ──────────────────────────────────────────────
     //  Internals
     // ──────────────────────────────────────────────
@@ -163,13 +190,29 @@ contract ScriptedActor {
     function _run(bytes memory invokeData) internal {
         bytes32 k = keccak256(invokeData);
         uint256[] storage q = _queue[k];
-        if (_queueCursor[k] >= q.length) {
-            revert NoProgramQueued(address(this), invokeData, q.length, _queueCursor[k]);
+        uint256 cursor = _queueCursor[k];
+        if (cursor >= q.length) {
+            revert NoProgramQueued(address(this), invokeData, q.length, cursor);
         }
-        uint256 id = q[_queueCursor[k]++];
-        execCount++;
-
-        _runSteps(id, 0, _steps[id].length);
+        bytes32 callerPosition = _position;
+        uint256 id;
+        bool found;
+        bytes memory failure;
+        for (uint256 j = cursor; j < q.length; j++) {
+            (found, failure) = address(this).call(abi.encodeCall(this.runProgramSteps, (q[j])));
+            if (found) {
+                id = q[j];
+                _queueCursor[k] = j + 1;
+                break;
+            }
+        }
+        if (!found) {
+            // Every queued program mismatched: surface the last mismatch.
+            assembly {
+                revert(add(failure, 0x20), mload(failure))
+            }
+        }
+        _position = callerPosition;
 
         Program storage p = _programs[id];
         bytes memory d = p.finalData;
@@ -187,6 +230,7 @@ contract ScriptedActor {
         uint256 i = start;
         while (i < end) {
             Step storage s = _steps[programId][i];
+            _position = positionKey(programId, i);
             if (s.kind == STEP_SUBCONTEXT_REVERT) {
                 (bool ok, bytes memory ret) =
                     address(this).call(abi.encodeCall(this.runSpanAndRevert, (programId, i + 1, s.subCount)));
@@ -238,9 +282,13 @@ contract ScriptedActor {
         return s.target.staticcall{gas: callGas}(s.data);
     }
 
+    function _staticKey(bytes32 position, bytes memory data) internal pure returns (bytes32) {
+        return keccak256(abi.encode(position, data));
+    }
+
     function _serveStatic() internal view {
-        bytes32 k = keccak256(msg.data);
-        if (!_staticKnown[k]) revert UnknownStaticRead(address(this), msg.data);
+        bytes32 k = _staticKey(_position, msg.data);
+        if (!_staticKnown[k]) revert UnknownStaticRead(address(this), _position, msg.data);
         Step[] storage steps = _staticSteps[k];
         for (uint256 i = 0; i < steps.length; i++) {
             Step storage s = steps[i];

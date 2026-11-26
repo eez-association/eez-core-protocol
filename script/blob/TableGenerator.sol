@@ -16,6 +16,7 @@ import {
 import {TestHashes} from "../../test/TestHashes.sol";
 import {ScenarioStore, CallNode, TxSpec, RevertRegion} from "./ScenarioStore.sol";
 import {CallShapes} from "./CallShapes.sol";
+import {TableChecks} from "./TableChecks.sol";
 import {UNIT_KIND_ORIGIN_GROUP, UNIT_KIND_INBOUND, NO_NODE, blobGenesisRoot} from "./BlobConstants.sol";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -163,6 +164,11 @@ contract TableGenerator is TestHashes {
         uint256 txN = store.txCount();
         for (uint256 t = 0; t < txN; t++) {
             _generateTx(t);
+        }
+
+        TableChecks.checkL1(_l1Entries, _l1Statics);
+        for (uint256 i; i < _units.length; i++) {
+            TableChecks.checkL2(_unitEntries[i], _unitStatics[i]);
         }
     }
 
