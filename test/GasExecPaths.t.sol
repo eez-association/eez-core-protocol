@@ -359,7 +359,7 @@ contract GasExecPaths is GasFixture {
     function _noopDelta() internal view returns (RollupUpdate[] memory d) {
         bytes32 cur = _getRollupState(rA.id);
         d = new RollupUpdate[](1);
-        d[0] = RollupUpdate({rollupId: uint64(rA.id), currentRoot: cur, newRoot: cur, etherDelta: 0});
+        d[0] = RollupUpdate({rollupId: uint64(rA.id), currentRoot: cur, newRoot: cur, newEtherBalance: 0});
     }
 
     /// One EXECUTED immediate L2Tx entry (proxyEntryHash == 0) with `nSink` plain L2ToL1Calls and

@@ -230,7 +230,7 @@ contract IntegrationTestEEZBridge is IntegrationBase {
             rollupId: L2_ROLLUP_ID,
             currentRoot: current,
             newRoot: keccak256(abi.encode(current, callHash)),
-            etherDelta: 0
+            newEtherBalance: 0
         });
     }
 }

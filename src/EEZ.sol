@@ -205,14 +205,11 @@ contract EEZ is EEZBase, ExpectedL1ToL2CallTransient, VerifiedRollupsTransient {
     /// @notice Error when the proposed rollup contract is address(0) or the registry itself
     error InvalidRollupContract();
 
-    /// @notice Error when a rollup would have negative ether balance
-    error InsufficientRollupBalance();
-
     /// @notice An outgoing call's value exceeds the active entry's `_entryTotalAvailableEther`.
     error InsufficientEntryBalance();
 
-    /// @notice Error when the ether delta from the rollup updates doesn't match actual ETH flow
-    error EtherDeltaMismatch();
+    /// @notice The rollups' closing balances do not sum to the entry's tracked ether.
+    error EtherBalanceMismatch();
 
     /// @notice A no-value top-level entry point found a nonzero `_entryTotalAvailableEther` — should be
     ///         impossible; signals a corrupted execution context, not recoverable input.
@@ -1032,9 +1029,10 @@ contract EEZ is EEZBase, ExpectedL1ToL2CallTransient, VerifiedRollupsTransient {
         // entries with static / reverted ones (content-addressed, may be unused). Completeness of
         // the success entries is enforced by the rolling hash; an unused entry is inert.
         // `_entryTotalAvailableEther` tracks ether across the entry's own frame AND every reentrant sub-frame,
-        // so the rollups' closing balances must add up to it (`Σ etherDelta == net physical flow`).
+        // so the rollups' closing balances must add up to it
+        // (`Σ newEtherBalance == opening total + net inbound − successful outbound`).
         uint256 finalTotalEther = _applyRollupUpdates(rollupUpdates);
-        if (finalTotalEther != _entryTotalAvailableEther) revert EtherDeltaMismatch();
+        if (finalTotalEther != _entryTotalAvailableEther) revert EtherBalanceMismatch();
 
         emit EntryExecuted(_currentEntryIndex, _rollingHash);
 
@@ -1292,33 +1290,22 @@ contract EEZ is EEZBase, ExpectedL1ToL2CallTransient, VerifiedRollupsTransient {
         return true;
     }
 
-    /// @notice Applies rollup updates (root + ether balance) and sums the resulting balances. The
+    /// @notice Applies rollup updates (root + closing ether balance) and sums the closing balances. The
     ///         `currentRoot` precondition is the validity gate checked upfront in `_executeEntry`
     ///         (roots are immutable mid-execution), so this just applies `newRoot`.
-    /// @param rollupUpdates State-root and ether-balance changes whose root preconditions were already checked.
-    /// @return finalTotalEther Sum of the updated rollups' ether balances after their deltas are applied.
+    /// @param rollupUpdates State-root and closing-balance updates whose root preconditions were already checked.
+    /// @return finalTotalEther Sum of the updated rollups' closing ether balances.
     function _applyRollupUpdates(RollupUpdate[] memory rollupUpdates) internal returns (uint256 finalTotalEther) {
         for (uint256 i = 0; i < rollupUpdates.length; i++) {
             RollupUpdate memory rollupUpdate = rollupUpdates[i];
             RollupConfig storage config = rollups[rollupUpdate.rollupId];
             config.root = rollupUpdate.newRoot;
 
-            // Read the balance once; write it back only when it changes.
-            uint256 etherBalance = config.etherBalance;
-            int256 etherDelta = rollupUpdate.etherDelta; // widened so negating `type(int192).min` cannot overflow
-            if (etherDelta != 0) {
-                if (etherDelta < 0) {
-                    uint256 decrement = uint256(-etherDelta);
-                    if (etherBalance < decrement) revert InsufficientRollupBalance();
-                    etherBalance -= decrement;
-                } else {
-                    etherBalance += uint256(etherDelta);
-                }
-                config.etherBalance = etherBalance;
-            }
-            finalTotalEther += etherBalance;
+            uint256 newEtherBalance = rollupUpdate.newEtherBalance;
+            config.etherBalance = newEtherBalance;
+            finalTotalEther += newEtherBalance;
 
-            emit L2ExecutionPerformed(rollupUpdate.rollupId, rollupUpdate.newRoot, etherBalance);
+            emit L2ExecutionPerformed(rollupUpdate.rollupId, rollupUpdate.newRoot, newEtherBalance);
         }
     }
 

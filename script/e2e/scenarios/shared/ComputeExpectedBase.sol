@@ -224,8 +224,7 @@ abstract contract ComputeExpectedBase is Script {
 
         for (uint256 d = 0; d < e.rollupUpdates.length; d++) {
             RollupUpdate memory sd = e.rollupUpdates[d];
-            string memory etherStr =
-                sd.etherDelta == 0 ? "" : string.concat("  ether: ", _fmtEtherSigned(sd.etherDelta));
+            string memory etherStr = string.concat("  newEtherBalance: ", _fmtEther(sd.newEtherBalance));
             console.log(
                 string.concat(
                     "      state: rollup ", vm.toString(sd.rollupId), " -> ", _shortHash(sd.newRoot), etherStr
@@ -340,11 +339,6 @@ abstract contract ComputeExpectedBase is Script {
         if (wei_ == 0) return "0";
         if (wei_ % 1 ether == 0) return string.concat(vm.toString(wei_ / 1 ether), " ETH");
         return string.concat(vm.toString(wei_), " wei");
-    }
-
-    function _fmtEtherSigned(int256 wei_) internal pure returns (string memory) {
-        if (wei_ >= 0) return string.concat("+", _fmtEther(uint256(wei_)));
-        return string.concat("-", _fmtEther(uint256(-wei_)));
     }
 
     function _sub(string memory str, uint256 s, uint256 e) internal pure returns (string memory) {

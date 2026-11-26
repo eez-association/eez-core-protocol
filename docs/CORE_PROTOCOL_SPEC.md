@@ -60,7 +60,7 @@ Every entry must carry **at least one** `RollupUpdate`, and the deltas must be *
 ```solidity
 struct RollupUpdate {
     uint64  rollupId;       // which rollup's state changes
-    int192  etherDelta;     // signed change in rollup's ETH balance; packs with rollupId into one slot
+    uint192 newEtherBalance; // closing L1 ETH balance after the entry; packs with rollupId into one slot
     bytes32 currentRoot;   // expected pre-root on rollupId — checked against rollups[rid].root
     bytes32 newRoot;       // post-execution root
 }
@@ -160,6 +160,7 @@ These obligations include remote truth, canonical encoding and funding policy. L
 
 L1:
 - `rollupUpdates` are the entry's TRUE state transition. On a `success == false` entry, `newRoot` is written then unwound and never compared — supplied for completeness. *Circuit-only.*
+- `newEtherBalance` is the rollup's absolute closing L1 balance; L1 checks only the aggregate (§H.2). Every participating rollup's circuit must: (1) witness every value transfer of the entry, including direct L2-to-L2 transfers between participants; (2) enforce its own opening, `newEtherBalance_self − net_flows_self ==` the L1 ether balance committed in its own state (so the root commits that balance, and any balance change moves the root); (3) for every participant X, derive `opening_X = newEtherBalance_X − net_flows_X` and reject the entry if X's running balance goes below zero at any step (L1 sends and L2-to-L2 transfers), counting only surviving flows — rolled-back `revertNextNCalls` spans and `success == false` frames do not count. Honest participants pin their own openings and the aggregate is pinned on-chain, so a lone liar fails the sum; colluding liars can only move real ETH among themselves. *Circuit-only.* The composer must know each rollup's L1 balance at the point the entry executes (live `etherBalance` plus earlier entries in the same root chain).
 - L2Tx entries (`proxyEntryHash == bytes32(0)`): `success == true`, empty `returnData` — no proxy consumer. *(Defensive check at batch validation: `L2TxEntryNotCanonical` — an unchecked queued violator would be a poison entry, its revert keeping its pins live so every later `executeL2Txs(rid)` re-matches it that block.)*
 
 L2:
@@ -430,7 +431,7 @@ Each PS's `verify(proofs[k], publicInputsHash[k])` must return `true`. A `false`
 7. **Publish the remainder** (`_saveRemainderEntries(batch)`): push `entries[immediateEntryCount..]` into `verificationByRollup[entry.destinationRollupId].entryQueue` and `staticEntries[immediateStaticEntryCount..]` into the matching `staticEntryQueue`, **unconditionally** (even if the meta hook left transient entries unconsumed — there is no drain-cleanly gate). Each entry's `RollupUpdate.currentRoot` is checked at consumption time. A later entry is blocked if a skipped transition leaves a required rollup root unmatched. Dependencies on other L1 state need their own checks.
 8. **Cleanup transient tables**: delete every `_transientEntries[i]` below `_transientEntriesLength` and every `_transientStaticEntries[i]` below `_transientStaticEntriesLength`, including unconsumed entries; then zero both transient lengths and `_transientEntryIndex` (zeroing the execution length also closes the reentry window). Finally, `emit BatchPosted(sharedPublicInput, rollupIds)`.
 
-**Revert conditions**: `PostBatchReentry`, `ExpectedRootMismatch(rid)`, `L2TxEntryNotCanonical(i)`, `BlobNotFound(index)`, `MetaEntriesWithoutReceiver`, `InvalidProofSystemConfig`, `DuplicateProofSystem(ps)`, `EntryHasNoRollupUpdates`, `RollupUpdatesNotStrictlyIncreasing(rid)`, `RollupNotInBatch(rid)`, `EntryDestinationNotInRollupUpdates(rid)`, `CallSourceNotVerified(rid)`, `ExpectedRootsNotStrictlyIncreasing(rid)`, `StaticEntryDestinationNotPinned(rid)`, `ImmediateCountExceedsEntries`, `ImmediateStaticEntryCountExceedsStaticEntries`, `ImmediateStaticEntriesWithoutImmediateEntries`, `ImmediateCountStrandsLeadingL2Tx`, threshold/vkey reverts from the manager (e.g. `ThresholdNotMet`, `ProofSystemNotAllowed`), `InvalidProof`, propagated verifier errors, `ImmediateL2TxOutOfGas(i)`, `AllImmediateL2TxsFailed`, plus whatever the meta hook reverts with (`RollingHashMismatch`, `EtherDeltaMismatch`, `InsufficientEntryBalance`, `InsufficientRollupBalance`, `ExecutionNotFound`, `RootMismatch(rid)`, …; only a nonempty *immediate L2Tx* revert can be skipped; empty data aborts, and any outer revert removes skip logs).
+**Revert conditions**: `PostBatchReentry`, `ExpectedRootMismatch(rid)`, `L2TxEntryNotCanonical(i)`, `BlobNotFound(index)`, `MetaEntriesWithoutReceiver`, `InvalidProofSystemConfig`, `DuplicateProofSystem(ps)`, `EntryHasNoRollupUpdates`, `RollupUpdatesNotStrictlyIncreasing(rid)`, `RollupNotInBatch(rid)`, `EntryDestinationNotInRollupUpdates(rid)`, `CallSourceNotVerified(rid)`, `ExpectedRootsNotStrictlyIncreasing(rid)`, `StaticEntryDestinationNotPinned(rid)`, `ImmediateCountExceedsEntries`, `ImmediateStaticEntryCountExceedsStaticEntries`, `ImmediateStaticEntriesWithoutImmediateEntries`, `ImmediateCountStrandsLeadingL2Tx`, threshold/vkey reverts from the manager (e.g. `ThresholdNotMet`, `ProofSystemNotAllowed`), `InvalidProof`, propagated verifier errors, `ImmediateL2TxOutOfGas(i)`, `AllImmediateL2TxsFailed`, plus whatever the meta hook reverts with (`RollingHashMismatch`, `EtherBalanceMismatch`, `InsufficientEntryBalance`, `ExecutionNotFound`, `RootMismatch(rid)`, …; only a nonempty *immediate L2Tx* revert can be skipped; empty data aborts, and any outer revert removes skip logs).
 
 Note: same-block re-touch of a rollup is **permitted** — but `_markVerifiedBlockAndResetQueues` resets the queue bounds on every verify without deleting stored entries, so the second batch replaces entries only in the re-verified rollup's destination queues (no append). Joint entries in other queues remain eligible under their live-root checks, as described in the [Settlement Model](#settlement-model). Discarded entries do not apply their root transitions. Later entries must still match their required rollup roots; dependencies on other L1 state need their own checks.
 
@@ -479,7 +480,7 @@ return _consumeAndExecuteEntry(destRid, crossChainCallHash);
 - The proxy entry point checks authorization and the destination's verification block. These checks can return `UnauthorizedProxy` or `ExecutionNotInCurrentBlock(rollupId)`.
 - Top-level lookup skips candidates with stale root pins. No eligible candidate yields `ExecutionNotFound`. If candidates match the identity and live roots but every attempt fails its trace check, the result is `RollingHashMismatch`. A validated failing entry delivers its cached revert bytes.
 - Nested lookup checks `ReentrantDestinationNotVerified(rollupId)`. A failed candidate attempt (sub-hash mismatch or any other error) rolls back and advances the search. If all candidates miss, the manager folds `CALL_NOT_FOUND` and returns empty bytes. A validated reverting candidate returns its cached revert to the caller, who may catch it.
-- While executing an entry, the seed guard checks `RollingHashNotCleared`. Call and accounting checks include `EEZDestinationForbidden`, `StaticCallWithValue`, `RevertSpanOutOfBounds`, `UnexpectedContextRevert`, `InsufficientEntryBalance`, `InsufficientRollupBalance`, and `EtherDeltaMismatch`. A destination's ordinary failure is folded into `CALL_END` with its actual return data.
+- While executing an entry, the seed guard checks `RollingHashNotCleared`. Call and accounting checks include `EEZDestinationForbidden`, `StaticCallWithValue`, `RevertSpanOutOfBounds`, `UnexpectedContextRevert`, `InsufficientEntryBalance`, and `EtherBalanceMismatch`. A destination's ordinary failure is folded into `CALL_END` with its actual return data.
 - A leading immediate L2Tx runs directly from batch calldata. Its pre-state check can raise `RootMismatch(rollupId)`. The posting loop reports a nonempty caught error in `L2TxSkipped`. An empty error aborts with `ImmediateL2TxOutOfGas`, and an all-failed leading run aborts with `AllImmediateL2TxsFailed`.
 
 #### `executeL2Txs`
@@ -676,7 +677,7 @@ _processL2ToL1Calls(entry.l2ToL1Calls)                                  // the e
 finalTotalEther = _applyRollupUpdates(entry.rollupUpdates)             // newRoot applies AFTER the calls
 
 if (_rollingHash != entry.rollingHash) revert RollingHashMismatch  // a CALL_NOT_FOUND fold surfaces here too
-if (finalTotalEther != _entryTotalAvailableEther) revert EtherDeltaMismatch
+if (finalTotalEther != _entryTotalAvailableEther) revert EtherBalanceMismatch
 
 emit EntryExecuted(_currentEntryIndex, _rollingHash)
 
@@ -729,10 +730,9 @@ Defined on `EEZBase` with direction-neutral names. Verifies `bytes4(revertData) 
 
 For each delta (the `currentRoot` precondition was already checked upfront in `_executeEntry`; roots are immutable mid-execution):
 - `rollups[delta.rollupId].root = delta.newRoot`.
-- If `delta.etherDelta < 0`: `etherBalance -= |delta|` (revert `InsufficientRollupBalance` on underflow).
-- If `delta.etherDelta > 0`: `etherBalance += delta`.
-- Accumulate the resulting `etherBalance` into `finalTotalEther`, including unchanged balances.
-- Emit `L2ExecutionPerformed(rollupId, newRoot, etherBalance)`.
+- Set `etherBalance = delta.newEtherBalance`.
+- Accumulate `newEtherBalance` into `finalTotalEther`.
+- Emit `L2ExecutionPerformed(rollupId, newRoot, newEtherBalance)`.
 
 ##### `_processStaticL2ToL1Calls(L2ToL1Call[] memory calls) → bytes32`
 
@@ -1333,12 +1333,12 @@ The previous-state binding lives on the entry: `RollupUpdate.currentRoot` is che
 
 Only participants in the current entry contribute balances, not all rollups verified in its batch. Unaccounted surplus is excluded. This is an aggregate participant limit: it prevents borrowing from nonparticipants while retaining liquidity sharing and proven balance transfers among participants. It does not establish individual-rollup isolation. Builder/prover simulation must respect it; no new proof input or table field is introduced.
 
-At the end of each entry, `_applyRollupUpdates` returns `finalTotalEther`, the sum of participating rollups' closing balances. The contract requires `finalTotalEther == _entryTotalAvailableEther`, otherwise it reverts `EtherDeltaMismatch`. The same unsigned transient total enforces spending during execution and reconciles balances at the boundary; there is no separate net-flow accumulator. Algebraically, this enforces `Σ rollupUpdates[].etherDelta == accounted inbound ETH − successful outbound ETH`. Calls inside a `revertNextNCalls` span contribute to neither side of that net-flow equation: their ETH transfers and changes to the available total roll back together, while the rolling hash still records their actual success/failure outcomes.
+At the end of each entry, `_applyRollupUpdates` returns `finalTotalEther`, the sum of participating rollups' closing balances. The contract requires `finalTotalEther == _entryTotalAvailableEther`, otherwise it reverts `EtherBalanceMismatch`. The same unsigned transient total enforces spending during execution and reconciles balances at the boundary; there is no separate net-flow accumulator. Algebraically, this enforces `Σ rollupUpdates[].newEtherBalance == Σ opening balances + accounted inbound ETH − successful outbound ETH`. The check is aggregate only: direct L2-to-L2 transfers move balances between participants without any L1 flow, so a per-rollup comparison would reject valid entries. Per-rollup solvency is a circuit obligation (§A.1 Prover constraints). Pinning a `currentEtherBalance` per update against live storage was rejected: it would close the unaccounted-ether caveat (CAVEATS) at the cost of one comparison and 32 bytes per update. Calls inside a `revertNextNCalls` span contribute to neither side of that net-flow equation: their ETH transfers and changes to the available total roll back together, while the rolling hash still records their actual success/failure outcomes.
 
 Each entry independently balances — ether accounting is localized to a single entry rather than aggregated across the transaction — which simplifies the prover's job.
 
 At successful L1 entry boundaries, protocol-accounted flows satisfy
-`Δ held ETH = Σ etherDelta` and preserve
+`Δ held ETH = Σ (newEtherBalance − opening etherBalance)` and preserve
 `surplus = address(EEZ).balance − Σ rollups[rid].etherBalance`.
 Deposits increase both held ETH and liabilities. Direct or forced ETH can increase
 surplus. Temporary transfers inside an entry need not satisfy this boundary relation.

@@ -400,8 +400,10 @@ contract EEZCoverageTest is Base {
     function test_Validate_RollupUpdatesNotIncreasing() public {
         RollupHandle memory r = _makeRollup(bytes32(0));
         RollupUpdate[] memory deltas = new RollupUpdate[](2);
-        deltas[0] = RollupUpdate({rollupId: uint64(r.id), currentRoot: bytes32(0), newRoot: bytes32(0), etherDelta: 0});
-        deltas[1] = RollupUpdate({rollupId: uint64(r.id), currentRoot: bytes32(0), newRoot: bytes32(0), etherDelta: 0});
+        deltas[0] =
+            RollupUpdate({rollupId: uint64(r.id), currentRoot: bytes32(0), newRoot: bytes32(0), newEtherBalance: 0});
+        deltas[1] =
+            RollupUpdate({rollupId: uint64(r.id), currentRoot: bytes32(0), newRoot: bytes32(0), newEtherBalance: 0});
         ExecutionEntry[] memory entries = new ExecutionEntry[](1);
         entries[0] = _shellEntry(r.id, deltas);
         ProofSystemBatchPerVerificationEntries memory b = _stdBatch(r.id, entries, _emptyStaticEntries(), 0, 0);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {e2eRollupId} from "../../../shared/E2EHelpers.sol";
+import {e2eRollupId, closingEtherBalance} from "../../../shared/E2EHelpers.sol";
 
 import {Script, console} from "forge-std/Script.sol";
 import {EEZ} from "../../../../../../src/EEZ.sol";
@@ -155,21 +155,21 @@ abstract contract MCNActions {
             rollupId: e2eRollupId(),
             currentRoot: keccak256("l2-initial-state"),
             newRoot: keccak256("l2-mcn-step-1"),
-            etherDelta: 0
+            newEtherBalance: closingEtherBalance(e2eRollupId(), 0)
         });
         RollupUpdate[] memory d1 = new RollupUpdate[](1);
         d1[0] = RollupUpdate({
             rollupId: e2eRollupId(),
             currentRoot: keccak256("l2-mcn-step-1"),
             newRoot: keccak256("l2-mcn-step-2"),
-            etherDelta: 0
+            newEtherBalance: closingEtherBalance(e2eRollupId(), 0)
         });
         RollupUpdate[] memory d2 = new RollupUpdate[](1);
         d2[0] = RollupUpdate({
             rollupId: e2eRollupId(),
             currentRoot: keccak256("l2-mcn-step-2"),
             newRoot: keccak256("l2-mcn-step-3"),
-            etherDelta: 0
+            newEtherBalance: closingEtherBalance(e2eRollupId(), 0)
         });
 
         bytes32 outerCAP2 = _l1HashCAP2(cap2L2, app);

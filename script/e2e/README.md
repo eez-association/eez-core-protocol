@@ -425,7 +425,7 @@ there is no Python settlement collector.
 - **L1 posted batch** (when the scenario prints `EXPECTED_L1_TABLE`): the
   `postAndVerifyBatch` calldata is decoded and every
   expected entry is field-matched against a posted twin (calls, reentrant frames,
-  returnData and success flags; state updates compare rollupId + etherDelta exactly).
+  returnData and success flags; state updates compare rollupId exactly; the absolute `newEtherBalance` is not compared).
   Update-chain contiguity is required when the batch contains only matched entries;
   interleaved foreign entries make a discontinuity a NOTE. No-op root rejection is
   not a universal verifier check. Entry structure and immediate-prefix checks also

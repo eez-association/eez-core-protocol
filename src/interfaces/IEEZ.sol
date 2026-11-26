@@ -84,7 +84,7 @@ struct RollupVerification {
 ///      orphaning queued entries safe.
 struct RollupUpdate {
     uint64 rollupId; // the rollup this update applies to
-    int192 etherDelta; // net ether change for this rollup (negative when outflows exceed inflows for this entry); int192 far exceeds total ETH supply and packs with `rollupId` into one storage slot
+    uint192 newEtherBalance; // closing L1 ether balance of this rollup after the entry; uint192 far exceeds total ETH supply and packs with `rollupId` into one storage slot
     bytes32 currentRoot; // expected pre-state, checked against `rollups[rollupId].root`
     bytes32 newRoot; // post-execution root
 }

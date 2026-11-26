@@ -19,6 +19,7 @@ import {
 import {ComputeExpectedBase} from "../../../shared/ComputeExpectedBase.sol";
 import {
     e2eRollupId,
+    closingEtherBalance,
     output,
     getOrCreateProxy,
     crossChainCallHash,
@@ -37,7 +38,7 @@ import {
 // Actors are funded at deployment with exactly their outgoing value; final balance = incoming value.
 // L1 view: one zero-hash immediate L2Tx entry; deeper crossings stay in frame-owned calls.
 // L2 view: one source consumption, callbacks in that entry; no separate delivery.
-// L1 etherDelta = 21; local execution supplies 100 wei prior escrow.
+// L1 net ether flow = 21; local execution supplies 100 wei prior escrow.
 // Network runs require existing registry liquidity/escrow and system funding; local mocks do not prove live settlement.
 
 contract ValueHop {
@@ -180,7 +181,7 @@ abstract contract ValueActions is Script {
             rollupId: e2eRollupId(),
             currentRoot: keccak256("l2-initial-state"),
             newRoot: keccak256("nestedDoublingValuesL2"),
-            etherDelta: 21
+            newEtherBalance: closingEtherBalance(e2eRollupId(), 21)
         });
         bytes32 key = bytes32(0);
         bytes32 rh = RollingHashBuilder.entryBegin(updates, key);

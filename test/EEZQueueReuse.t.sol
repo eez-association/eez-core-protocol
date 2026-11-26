@@ -388,9 +388,9 @@ contract EEZQueueReuseTest is Base {
         entries[0] = _queuedEntry(rid, 0, longData);
         entries[0].rollupUpdates = new RollupUpdate[](2);
         entries[0].rollupUpdates[0] =
-            RollupUpdate({rollupId: rid, etherDelta: 0, currentRoot: bytes32(0), newRoot: bytes32(0)});
+            RollupUpdate({rollupId: rid, newEtherBalance: 0, currentRoot: bytes32(0), newRoot: bytes32(0)});
         entries[0].rollupUpdates[1] =
-            RollupUpdate({rollupId: uint64(b.id), etherDelta: 0, currentRoot: bytes32(0), newRoot: bytes32(0)});
+            RollupUpdate({rollupId: uint64(b.id), newEtherBalance: 0, currentRoot: bytes32(0), newRoot: bytes32(0)});
         entries[0].l2ToL1Calls = _oneCall(_call(L2_SENDER, rid, address(this), 0, longData));
         entries[0].expectedL1ToL2Calls = new ExpectedL1ToL2Call[](1);
         entries[0].expectedL1ToL2Calls[0] = ExpectedL1ToL2Call({

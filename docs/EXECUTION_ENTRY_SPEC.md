@@ -213,7 +213,7 @@ for the four cases, builder obligations and regression scenarios.
 ```solidity
 struct RollupUpdate {
     uint64  rollupId;       // which rollup's state changes
-    int192  etherDelta;     // signed ETH change for this rollup; packs with rollupId into one slot
+    uint192 newEtherBalance; // closing L1 ETH balance for this rollup; packs with rollupId into one slot
     bytes32 currentRoot;   // expected pre-root on rollupId — checked against rollups[rid].root
     bytes32 newRoot;       // post-execution root
 }
@@ -232,16 +232,19 @@ A value-bearing top-level lookup runs the entry's normal accounting checks befor
 
 The `rollupUpdates` attached to an entry must be the entry's true state transition — the proof is what makes them *correct*; the checks above only make them well-formed and pinned.
 
-### Ether bridging (`etherDelta`)
+### Closing balance (`newEtherBalance`)
 
 Before executing calls, L1 initializes a transient spending allowance from the **live opening balances of this entry's `rollupUpdates`**, plus its top-level inbound `msg.value`. Verification elsewhere in the batch does not contribute funds. Each reentrant proxy receipt increases the allowance. Before any outgoing value call, the amount is checked and reserved; exceeding the allowance reverts `InsufficientEntryBalance` before dispatch. Failed calls restore their reservation; a gas-preflight stop occurs before any reservation. Enclosing reverts, including `revertNextNCalls`, roll back allowance changes with the physical transfers; the allowance is not transported through `ContextResult`. It is reset between entries. A budget error escaping a deliberate rollback span is wrapped in `UnexpectedContextRevert`.
 
-This limit protects nonparticipating rollups and excludes unaccounted surplus. It permits liquidity sharing among participants, including proven L2-to-L2 transfers without an intermediate L1 payout. It does not replace the per-rollup final balance checks or the net-flow invariant below. No entry/blob/hash format or proof public-input field is added; builders must simulate the new runtime limit.
+This limit protects nonparticipating rollups and excludes unaccounted surplus. It permits liquidity sharing among participants, including proven L2-to-L2 transfers without an intermediate L1 payout. It does not replace the circuit's per-rollup solvency obligation or the aggregate invariant below. Builders must simulate this runtime limit.
 
-`etherDelta` is signed:
-- **Positive**: the rollup gains ETH (deposit / bridged-in)
-- **Negative**: the rollup loses ETH (withdrawal / bridged-out); a negative delta exceeding the rollup's tracked balance reverts `InsufficientRollupBalance`
-- **Zero**: no change
+`newEtherBalance` is the rollup's absolute L1 balance after the entry:
+
+```
+newEtherBalance = opening balance + inbound ETH credited to the rollup − outbound ETH it paid (surviving flows only)
+```
+
+The opening balance is the rollup's live `rollups(rid).etherBalance` plus the effects of earlier entries in the same root chain, so the builder must know it when building the entry. Per-rollup solvency, including direct L2-to-L2 transfers, is a circuit obligation ([CORE §A.1 Prover constraints](CORE_PROTOCOL_SPEC.md#prover-constraints)); L1 checks only the aggregate below.
 
 Per-entry on L1, the contract verifies at the end of `_executeEntry`:
 
@@ -249,7 +252,7 @@ Per-entry on L1, the contract verifies at the end of `_executeEntry`:
 Σ participating rollups' closing etherBalance == _entryTotalAvailableEther
 ```
 
-`_entryTotalAvailableEther` is the unsigned transient total described above: top-level inbound value plus participating opening balances and reentrant receipts, less outgoing reservations. Failed dispatch restores its reservation. `_applyRollupUpdates` returns the aggregate closing balances after applying each signed delta; a mismatch with the available total reverts `EtherDeltaMismatch`. Algebraically, this enforces `Σ rollupUpdates[i].etherDelta == accounted inbound ETH − successful outbound ETH`, without a separate net-flow accumulator. Calls inside a `revertNextNCalls` span contribute to neither side of that net-flow equation: the span's revert rolls back their ETH transfers and transient writes together, even though the rolling hash still records their actual success/failure outcomes.
+`_entryTotalAvailableEther` is the unsigned transient total described above: top-level inbound value plus participating opening balances and reentrant receipts, less outgoing reservations. Failed dispatch restores its reservation. `_applyRollupUpdates` writes each `newEtherBalance` and returns their sum; a mismatch with the available total reverts `EtherBalanceMismatch`. Algebraically, this enforces `Σ rollupUpdates[i].newEtherBalance == Σ opening balances + accounted inbound ETH − successful outbound ETH`, without a separate net-flow accumulator. Calls inside a `revertNextNCalls` span contribute to neither side of that net-flow equation: the span's revert rolls back their ETH transfers and transient writes together, even though the rolling hash still records their actual success/failure outcomes.
 
 L2 has no per-table ether ledger. `executeCrossChainCall` forwards `msg.value` to `SYSTEM_ADDRESS`; system loads add `msg.value` to pooled funds used by incoming transfers. Replacement retains unused balance, and reverts unwind transfers. Issuance/burn semantics and aggregate inventory across partial consumption/replacement require a node/circuit policy; see [L2 funding and inventory](CORE_PROTOCOL_SPEC.md#l2-funding-and-inventory).
 
@@ -277,7 +280,7 @@ CALL_NOT_FOUND (5)   keccak256(prev, 0x05, crossChainCallHash)   // reentrant no
 CALL_INSUFFICIENT_GAS (6) keccak256(prev, 0x06)                 // after CALL_BEGIN; stop this local array
 ```
 
-At the entry boundary the accumulator is compared once against `entry.rollingHash` (`RollingHashMismatch` — also catches a `CALL_NOT_FOUND` divergence), plus L1's ether invariant (`EtherDeltaMismatch`); then, if `!entry.success`, the entry reverts with `entry.returnData`. There are no cursor-vs-length checks: each frame's call array is processed in order, subject to gas checks, and the unified reentrant table may contain legitimately-unused entries (see Completeness accounting). Static resolutions use a simpler **untagged** accumulator (`keccak256(prev, success, retData)` from `bytes32(0)`). Full hash-chain semantics — the no-index rationale, worked examples, static disambiguation: `CORE_PROTOCOL_SPEC.md` §E.
+At the entry boundary the accumulator is compared once against `entry.rollingHash` (`RollingHashMismatch` — also catches a `CALL_NOT_FOUND` divergence), plus L1's ether invariant (`EtherBalanceMismatch`); then, if `!entry.success`, the entry reverts with `entry.returnData`. There are no cursor-vs-length checks: each frame's call array is processed in order, subject to gas checks, and the unified reentrant table may contain legitimately-unused entries (see Completeness accounting). Static resolutions use a simpler **untagged** accumulator (`keccak256(prev, success, retData)` from `bytes32(0)`). Full hash-chain semantics — the no-index rationale, worked examples, static disambiguation: `CORE_PROTOCOL_SPEC.md` §E.
 
 ---
 
@@ -347,7 +350,7 @@ Alice on L1 calls a contract B on L2. B's proxy on L1 forwards Alice's call to L
     rollingHash         = seed(rollupUpdates, proxyEntryHash)   // no calls: the hash is just the seed
     success             = true
     returnData          = <B's return>   // pre-computed by the prover
-    rollupUpdates         = [ { rollupId=L2, currentRoot=S0, newRoot=S1, etherDelta=v } ]
+    rollupUpdates         = [ { rollupId=L2, currentRoot=S0, newRoot=S1, newEtherBalance=B0+v } ]   // B0 = L2's opening balance
 ```
 
 (An immediate L2Tx entry for the batch's other work can live in the same batch ahead of this one, with `proxyEntryHash == 0`.)
@@ -387,7 +390,7 @@ Alice on L2 (through contract D) calls a contract C on L1.
                      → CALL_END(true, <C's return>) )
     success     = true
     returnData  = ""
-    rollupUpdates = [ { rollupId=L2, currentRoot=S0, newRoot=S1, etherDelta=0 } ]
+    rollupUpdates = [ { rollupId=L2, currentRoot=S0, newRoot=S1, newEtherBalance=B0 } ]   // no value moves
 ```
 
 (Often this is `entries[0]` with `immediateEntryCount = 1`, executed inline by `postAndVerifyBatch`; a non-leading L2Tx entry is queued and consumed via `executeL2Txs(L2)`.)
@@ -424,7 +427,7 @@ Alice on L1 calls D's proxy on L1 (D lives on L2). D, while executing on L2, cal
                      → CALL_END(true, abi.encode(1)) )
     success     = true
     returnData  = <D's return on L2>
-    rollupUpdates = [ { rollupId=L2, currentRoot=S0, newRoot=S1, etherDelta=0 } ]
+    rollupUpdates = [ { rollupId=L2, currentRoot=S0, newRoot=S1, newEtherBalance=B0 } ]   // no value moves
 ```
 
 **L2 execution table** (loaded atomically by `executeIncomingCrossChainCall`):
@@ -476,7 +479,7 @@ Alice on L2 calls A's proxy on L2 (A lives on L1). A, while executing on L1, cal
                      → CALL_END(true, <A's return>) )
     success     = true
     returnData  = ""
-    rollupUpdates = [ { rollupId=L2, currentRoot=S0, newRoot=S1, etherDelta=0 } ]
+    rollupUpdates = [ { rollupId=L2, currentRoot=S0, newRoot=S1, newEtherBalance=B0 } ]   // no value moves
 ```
 
 **L2 execution table** (`loadExecutionTable`):
@@ -571,11 +574,11 @@ For sub-calls **within** a single entry, placement follows the frame structure: 
 | Aspect | L1 (`EEZ`) | L2 (`EEZL2`) |
 |---|---|---|
 | **How loaded** | `postAndVerifyBatch(ProofSystemBatchPerVerificationEntries calldata batch)` — single struct (not array) carrying `expectedRootPerRollup[]`, `entries[]`, `staticEntries[]`, `immediateEntryCount`, `immediateStaticEntryCount`, `proofSystems[]`, `rollupIdsWithProofSystems[]`, `blobIndices[]`, `callData`, `proofs[]`, `bindMsgSenderInPublicInput` | `loadExecutionTable(entries, staticEntries)` by `SYSTEM_ADDRESS`; OR `executeIncomingCrossChainCall(...)` for inbound delivery from another rollup (system-only, atomically loads + executes `entries[0]`) |
-| **State deltas** | Required: ≥1 per entry, strictly increasing by rollupId, all in batch, `destinationRollupId` ∈ deltas, call sources ∈ deltas (all validation-time); `currentRoot` checked at consumption (match predicate + `RootMismatch` gate); `etherDelta` accounted | No `rollupUpdates` field at all — the L2 entry struct omits it (no rollup state on L2) |
+| **State deltas** | Required: ≥1 per entry, strictly increasing by rollupId, all in batch, `destinationRollupId` ∈ deltas, call sources ∈ deltas (all validation-time); `currentRoot` checked at consumption (match predicate + `RootMismatch` gate); `newEtherBalance` summed in the ether invariant | No `rollupUpdates` field at all — the L2 entry struct omits it (no rollup state on L2) |
 | **Matching logic** | Forward-scan from the per-rollup cursor for FULL matches (`_entryMatches`: `proxyEntryHash` + `destinationRollupId == destRid` + every `currentRoot` pin live); non-matches skipped, each match tried until one validates (retry on `RollingHashMismatch`); none → `RollingHashMismatch` if any matched, else `ExecutionNotFound`. Transient branch uses one global cursor with the same predicate | Forward-scan `entries` from `entryIndex` by `proxyEntryHash` alone, same retry; none → `RollingHashMismatch` if any matched, else `EntryNotFound(bytes32 crossChainCallHash, uint64 callGas)` |
 | **Top-level reverting call** | Normal `ExecutionEntry` with `success = false` — run, verified, then reverted with `returnData` (no fallback pool) | Same |
 | **Static entries** | Pool: batch `staticEntries[]` → `_transientStaticEntries` (leading `immediateStaticEntryCount`, scanned exclusively while a batch is mid-flight) / per-rollup `staticEntryQueue`. Match: `proxyEntryHash` + `destinationRollupId` + all `expectedRoots` pins live (full scan). | `staticEntries` pool, matched by `proxyEntryHash` + `expectedEntryIndex == entryIndex` (no roots to pin) |
-| **Ether accounting** | Per-entry closing balances equal `_entryTotalAvailableEther` (equivalently `Σ etherDelta == net inbound − successful outbound`) | Pooled system funding pays incoming calls; outgoing call value goes to `SYSTEM_ADDRESS`. No per-table ledger. |
+| **Ether accounting** | Per-entry closing balances equal `_entryTotalAvailableEther` (equivalently `Σ newEtherBalance == opening total + net inbound − successful outbound`) | Pooled system funding pays incoming calls; outgoing call value goes to `SYSTEM_ADDRESS`. No per-table ledger. |
 | **Repeated call identity** | Successful consumption advances to the next matching row. A revert restores the cursor, so an identical retry can select the same row. | Same |
 | **Immediate/deferred split** | Leading L2Tx run executed straight from calldata; meta-hook remainder in `_transientEntries` / `_transientStaticEntries`; rest published to per-rollup queues **unconditionally** (`currentRoot` checks rollup state; L1 determines settlement order across queues) | No transient tables — all entries go directly to `entries` / `staticEntries` |
 | **Meta hook** | `IMetaCrossChainReceiver(msg.sender).executeMetaCrossChainTransactions()` if immediate-prefix entries remain past the leading L2Tx run (codeless sender reverts `MetaEntriesWithoutReceiver`) | Not present |

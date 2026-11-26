@@ -263,12 +263,13 @@ Successful nested rows return a saved answer that is not folded into `NESTED_END
 On L1, each successfully committed entry checks:
 
 ```text
-sum(rollupUpdates.etherDelta)
-    = ETH received through entry proxy calls
+sum(rollupUpdates.newEtherBalance)
+    = sum(opening etherBalance of the entry's rollups)
+    + ETH received through entry proxy calls
     - ETH paid by successful local calls
 ```
 
-Reverted transfers and their accounting unwind together. Each rollup's ledger must remain nonnegative. At completed entry boundaries, protocol-accounted transfers preserve held ETH minus total rollup liabilities, with external/forced ETH treated separately.
+Each `newEtherBalance` is written as the rollup's new balance. The check is aggregate only; the circuits keep each rollup's running balance nonnegative, including direct L2-to-L2 transfers. Reverted transfers and their accounting unwind together. At completed entry boundaries, protocol-accounted transfers preserve held ETH minus total rollup liabilities, with external/forced ETH treated separately.
 
 On L2, loads add pooled funding, incoming calls spend it, and outgoing proxy value is transferred to `SYSTEM_ADDRESS`. Replacing a table retains unused ETH. Actual mint/burn semantics, residual inventory, and end-to-end conservation require node/circuit rules; Solidity performs transfers and has no per-table funding ledger.
 

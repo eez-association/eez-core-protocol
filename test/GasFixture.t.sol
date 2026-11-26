@@ -184,7 +184,10 @@ abstract contract GasFixture is Base {
     {
         RollupUpdate[] memory d = new RollupUpdate[](1);
         d[0] = RollupUpdate({
-            rollupId: uint64(dest), currentRoot: _getRollupState(dest), newRoot: bytes32(uint256(0x50)), etherDelta: 0
+            rollupId: uint64(dest),
+            currentRoot: _getRollupState(dest),
+            newRoot: bytes32(uint256(0x50)),
+            newEtherBalance: 0
         });
         L2ToL1Call[] memory calls = new L2ToL1Call[](nCalls);
         for (uint256 i = 0; i < nCalls; i++) {
@@ -221,10 +224,16 @@ abstract contract GasFixture is Base {
     function _steadyShaped2(uint256 dest) internal view returns (ExecutionEntry memory e) {
         RollupUpdate[] memory d = new RollupUpdate[](2);
         d[0] = RollupUpdate({
-            rollupId: uint64(rB.id), currentRoot: _getRollupState(rB.id), newRoot: bytes32(uint256(0xB0)), etherDelta: 0
+            rollupId: uint64(rB.id),
+            currentRoot: _getRollupState(rB.id),
+            newRoot: bytes32(uint256(0xB0)),
+            newEtherBalance: 0
         });
         d[1] = RollupUpdate({
-            rollupId: uint64(dest), currentRoot: _getRollupState(dest), newRoot: bytes32(uint256(0x50)), etherDelta: 0
+            rollupId: uint64(dest),
+            currentRoot: _getRollupState(dest),
+            newRoot: bytes32(uint256(0x50)),
+            newEtherBalance: 0
         });
 
         L2ToL1Call[] memory calls = new L2ToL1Call[](1);
@@ -310,17 +319,20 @@ abstract contract GasFixture is Base {
     /// @notice Two RollupUpdates (rA, rB) — touches 2 rollups.
     function _twoDeltas(bytes32 newA, bytes32 newB) internal view returns (RollupUpdate[] memory deltas) {
         deltas = new RollupUpdate[](2);
-        deltas[0] =
-            RollupUpdate({rollupId: uint64(rA.id), currentRoot: _getRollupState(rA.id), newRoot: newA, etherDelta: 0});
-        deltas[1] =
-            RollupUpdate({rollupId: uint64(rB.id), currentRoot: _getRollupState(rB.id), newRoot: newB, etherDelta: 0});
+        deltas[0] = RollupUpdate({
+            rollupId: uint64(rA.id), currentRoot: _getRollupState(rA.id), newRoot: newA, newEtherBalance: 0
+        });
+        deltas[1] = RollupUpdate({
+            rollupId: uint64(rB.id), currentRoot: _getRollupState(rB.id), newRoot: newB, newEtherBalance: 0
+        });
     }
 
     /// @notice One RollupUpdate (rA) — touches a single rollup.
     function _oneDelta(bytes32 newA) internal view returns (RollupUpdate[] memory deltas) {
         deltas = new RollupUpdate[](1);
-        deltas[0] =
-            RollupUpdate({rollupId: uint64(rA.id), currentRoot: _getRollupState(rA.id), newRoot: newA, etherDelta: 0});
+        deltas[0] = RollupUpdate({
+            rollupId: uint64(rA.id), currentRoot: _getRollupState(rA.id), newRoot: newA, newEtherBalance: 0
+        });
     }
 
     /// @notice Assembles a single entry routed to rA, with the given calls/expected/hash. `success`

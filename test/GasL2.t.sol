@@ -5,10 +5,25 @@ import {console} from "forge-std/Test.sol";
 import {BaseL2} from "./BaseL2.t.sol";
 import {EEZL2} from "../src/L2/EEZL2.sol";
 import {GasMeter} from "./helpers/GasMeter.sol";
-import {ExecutionEntry, StaticExecutionEntryL2, CrossChainCall} from "../src/interfaces/IEEZL2.sol";
+import {
+    ExecutionEntry,
+    StaticExecutionEntryL2,
+    CrossChainCall,
+    ExpectedOutgoingCrossChainCall
+} from "../src/interfaces/IEEZL2.sol";
 
 contract GasL2Sink {
     fallback() external {}
+}
+
+/// @notice Calls `proxy` `count` times, so a fixed driver call fires that many reentrant calls.
+contract GasL2Repeater {
+    function repeat(address proxy, uint256 count) external {
+        for (uint256 i; i < count; i++) {
+            (bool ok,) = proxy.call("");
+            require(ok, "nested proxy call failed");
+        }
+    }
 }
 
 /// @notice L2 EVM execution gas only, with observed-gas hash keying disabled as in BaseL2.
@@ -21,12 +36,14 @@ contract GasL2 is BaseL2 {
     address internal proxy;
     address internal incomingProxy;
     GasL2Sink internal sink;
+    GasL2Repeater internal repeater;
 
     function setUp() public override {
         super.setUp();
         proxy = manager.createCrossChainProxy(remote, MAINNET);
         incomingProxy = manager.createCrossChainProxy(alice, MAINNET);
         sink = new GasL2Sink();
+        repeater = new GasL2Repeater();
         meter = new GasMeter();
     }
 
@@ -151,6 +168,127 @@ contract GasL2 is BaseL2 {
             if (n == 2) _emit("incoming.extra_call", gasUsed - previous);
             previous = gasUsed;
             assertTrue(vm.revertToStateAndDelete(snapshot));
+        }
+    }
+
+    // ── Candidate search: extra gas per rejected candidate before the valid one ──
+
+    /// @dev Consumes alice's outgoing call against `entries` (rejected candidates first, the valid
+    ///      one last) and checks that the valid one ran.
+    function _consumeAllGas(ExecutionEntry[] memory entries) internal returns (uint256 gasUsed) {
+        uint256 snapshot = vm.snapshotState();
+        _loadEntries(entries, new StaticExecutionEntryL2[](0));
+        _cool();
+        vm.cool(address(repeater));
+        GasMeter.Sample memory sample = meter.measure(proxy, alice, "", false);
+        gasUsed = sample.gasUsed;
+        assertEq(sample.data, abi.encode(uint256(42)));
+        assertEq(manager.entryIndex(), entries.length, "valid candidate ran");
+        assertTrue(vm.revertToStateAndDelete(snapshot));
+    }
+
+    function _sinkCall() internal view returns (CrossChainCall memory) {
+        return _cc(address(sink), 0, hex"12345678", alice, MAINNET);
+    }
+
+    /// @dev Outgoing entry for alice's call running `calls`, with the matching rolling hash.
+    function _outgoingEntry(CrossChainCall[] memory calls) internal view returns (ExecutionEntry memory entry) {
+        bytes32 hash = _outgoingCallHash(alice, remote, MAINNET, 0, 0, "");
+        entry = _buildNoCalls(hash, abi.encode(uint256(42)));
+        entry.incomingCalls = calls;
+        for (uint256 i; i < calls.length; i++) {
+            entry.rollingHash = _hCallEnd(_hCallBegin(entry.rollingHash, _incomingCallHash(calls[i])), true, "");
+        }
+    }
+
+    /// @dev `rejected` matching candidates with a wrong rolling hash (running `badCalls` sink calls each),
+    ///      then the valid entry running one sink call.
+    function _topLevelCandidates(
+        uint256 rejected,
+        uint256 badCalls
+    )
+        internal
+        view
+        returns (ExecutionEntry[] memory entries)
+    {
+        CrossChainCall[] memory bad = new CrossChainCall[](badCalls);
+        for (uint256 i; i < badCalls; i++) {
+            bad[i] = _sinkCall();
+        }
+        entries = new ExecutionEntry[](rejected + 1);
+        for (uint256 i; i < rejected; i++) {
+            entries[i] = _outgoingEntry(bad);
+            entries[i].rollingHash = keccak256("rejected candidate");
+        }
+        CrossChainCall[] memory good = new CrossChainCall[](1);
+        good[0] = _sinkCall();
+        entries[rejected] = _outgoingEntry(good);
+    }
+
+    function test_TopLevelCandidateSearch() public {
+        uint256 single = _consumeAllGas(_topLevelCandidates(0, 0));
+        _emit("candidates.top_level.single", single);
+        for (uint256 badCalls; badCalls < 2; badCalls++) {
+            string memory kind = badCalls == 0 ? "no_call" : "1_call";
+            uint256 one = _consumeAllGas(_topLevelCandidates(1, badCalls));
+            uint256 four = _consumeAllGas(_topLevelCandidates(4, badCalls));
+            _emit(string.concat("candidates.top_level.", kind, ".1_rejected"), one);
+            _emit(string.concat("candidates.top_level.", kind, ".4_rejected"), four);
+            _emit(string.concat("candidates.top_level.", kind, ".first_rejected"), one - single);
+            _emit(string.concat("candidates.top_level.", kind, ".extra_rejected"), (four - one) / 3);
+        }
+    }
+
+    /// @dev One outgoing reentrant call (fixed driver) whose key matches `rejected` rows with a wrong
+    ///      checkpoint before the valid row. Rejected rows run `badCalls` sink calls; the valid row runs one.
+    function _nestedCandidates(
+        uint256 rejected,
+        uint256 badCalls
+    )
+        internal
+        view
+        returns (ExecutionEntry[] memory entries)
+    {
+        CrossChainCall[] memory driver = new CrossChainCall[](1);
+        driver[0] = _cc(address(repeater), 0, abi.encodeCall(GasL2Repeater.repeat, (proxy, 1)), alice, MAINNET);
+        entries = new ExecutionEntry[](1);
+        entries[0] = _outgoingEntry(driver);
+        bytes32 fireHash = _hCallBegin(_hEntryBeginL2(entries[0].proxyEntryHash), _incomingCallHash(driver[0]));
+        bytes32 nestedHash = _outgoingCallHash(address(repeater), remote, MAINNET, 0, 0, "");
+        bytes32 key = _expectedOutgoingHash(nestedHash, fireHash);
+        CrossChainCall[] memory good = new CrossChainCall[](1);
+        good[0] = _sinkCall();
+        bytes32 checkpoint =
+            _hCallEnd(_hCallBegin(_hNestedBegin(fireHash, nestedHash), _incomingCallHash(good[0])), true, "");
+
+        ExpectedOutgoingCrossChainCall[] memory rows = new ExpectedOutgoingCrossChainCall[](rejected + 1);
+        for (uint256 i; i < rejected; i++) {
+            rows[i] = ExpectedOutgoingCrossChainCall({
+                expectedOutgoingHash: key,
+                incomingCalls: badCalls == 0 ? new CrossChainCall[](0) : good,
+                rollingHash: keccak256("rejected row"),
+                success: true,
+                returnData: ""
+            });
+        }
+        rows[rejected] = ExpectedOutgoingCrossChainCall({
+            expectedOutgoingHash: key, incomingCalls: good, rollingHash: checkpoint, success: true, returnData: ""
+        });
+        entries[0].expectedOutgoingCalls = rows;
+        entries[0].rollingHash = _hCallEnd(_hNestedEnd(checkpoint), true, "");
+    }
+
+    function test_NestedCandidateSearch() public {
+        uint256 single = _consumeAllGas(_nestedCandidates(0, 0));
+        _emit("candidates.nested.single", single);
+        for (uint256 badCalls; badCalls < 2; badCalls++) {
+            string memory kind = badCalls == 0 ? "no_call" : "1_call";
+            uint256 one = _consumeAllGas(_nestedCandidates(1, badCalls));
+            uint256 four = _consumeAllGas(_nestedCandidates(4, badCalls));
+            _emit(string.concat("candidates.nested.", kind, ".1_rejected"), one);
+            _emit(string.concat("candidates.nested.", kind, ".4_rejected"), four);
+            _emit(string.concat("candidates.nested.", kind, ".first_rejected"), one - single);
+            _emit(string.concat("candidates.nested.", kind, ".extra_rejected"), (four - one) / 3);
         }
     }
 }

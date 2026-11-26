@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {E2ERollupConfig} from "../../../shared/E2EHelpers.sol";
+import {E2ERollupConfig, closingEtherBalance} from "../../../shared/E2EHelpers.sol";
 
 import {Script, console} from "forge-std/Script.sol";
 import {EEZ} from "../../../../../../src/EEZ.sol";
@@ -84,7 +84,7 @@ abstract contract CounterActions is E2ERollupConfig {
             rollupId: _e2eRollupId(),
             currentRoot: keccak256("l2-initial-state"),
             newRoot: keccak256("l2-state-after-counter"),
-            etherDelta: 0
+            newEtherBalance: closingEtherBalance(_e2eRollupId(), 0)
         });
 
         bytes32 proxyEntryHash = _callHash(counterL2, counterAndProxy);

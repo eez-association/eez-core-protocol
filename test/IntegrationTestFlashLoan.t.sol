@@ -145,7 +145,7 @@ contract IntegrationTestFlashLoan is IntegrationBase {
         {
             RollupUpdate[] memory rollupUpdates = new RollupUpdate[](1);
             rollupUpdates[0] =
-                RollupUpdate({rollupId: L2_ROLLUP_ID, currentRoot: L2_GENESIS_STATE, newRoot: s1, etherDelta: 0});
+                RollupUpdate({rollupId: L2_ROLLUP_ID, currentRoot: L2_GENESIS_STATE, newRoot: s1, newEtherBalance: 0});
 
             ExecutionEntry[] memory entries = new ExecutionEntry[](1);
             entries[0].rollupUpdates = rollupUpdates;
@@ -379,7 +379,7 @@ contract IntegrationTestFlashLoan is IntegrationBase {
 
             // Entry #0: bridgeTokens proxy call (no calls, simple state delta)
             RollupUpdate[] memory deltas0 = new RollupUpdate[](1);
-            deltas0[0] = RollupUpdate({rollupId: L2_ROLLUP_ID, currentRoot: s1, newRoot: s2, etherDelta: 0});
+            deltas0[0] = RollupUpdate({rollupId: L2_ROLLUP_ID, currentRoot: s1, newRoot: s2, newEtherBalance: 0});
             l1Entries[0].rollupUpdates = deltas0;
             l1Entries[0].proxyEntryHash = l1Entry0ActionHash;
             l1Entries[0].destinationRollupId = L2_ROLLUP_ID;
@@ -389,7 +389,7 @@ contract IntegrationTestFlashLoan is IntegrationBase {
 
             // Entry #1: executorL2Proxy call (with calls to claimAndBridgeBack + receiveTokens)
             RollupUpdate[] memory deltas1 = new RollupUpdate[](1);
-            deltas1[0] = RollupUpdate({rollupId: L2_ROLLUP_ID, currentRoot: s2, newRoot: s3, etherDelta: 0});
+            deltas1[0] = RollupUpdate({rollupId: L2_ROLLUP_ID, currentRoot: s2, newRoot: s3, newEtherBalance: 0});
 
             // Rolling hash: seed + 2 top-level calls, each void -> success=true, retData="".
             // L1-executed calls fold their identity with target rollup = MAINNET.

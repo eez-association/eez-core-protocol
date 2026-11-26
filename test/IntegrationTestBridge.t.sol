@@ -136,7 +136,7 @@ contract IntegrationTestBridge is IntegrationBase {
         {
             RollupUpdate[] memory rollupUpdates = new RollupUpdate[](1);
             rollupUpdates[0] = RollupUpdate({
-                rollupId: L2_ROLLUP_ID, currentRoot: L2_GENESIS_STATE, newRoot: newRoot, etherDelta: 1 ether
+                rollupId: L2_ROLLUP_ID, currentRoot: L2_GENESIS_STATE, newRoot: newRoot, newEtherBalance: 1 ether
             });
 
             ExecutionEntry[] memory entries = new ExecutionEntry[](1);
@@ -262,8 +262,9 @@ contract IntegrationTestBridge is IntegrationBase {
         // L1 deferred entry: no calls, seed-only rolling hash
         {
             RollupUpdate[] memory rollupUpdates = new RollupUpdate[](1);
-            rollupUpdates[0] =
-                RollupUpdate({rollupId: L2_ROLLUP_ID, currentRoot: L2_GENESIS_STATE, newRoot: newRoot, etherDelta: 0});
+            rollupUpdates[0] = RollupUpdate({
+                rollupId: L2_ROLLUP_ID, currentRoot: L2_GENESIS_STATE, newRoot: newRoot, newEtherBalance: 0
+            });
 
             ExecutionEntry[] memory entries = new ExecutionEntry[](1);
             entries[0].rollupUpdates = rollupUpdates;
@@ -387,7 +388,7 @@ contract IntegrationTestBridge is IntegrationBase {
         {
             RollupUpdate[] memory rollupUpdates = new RollupUpdate[](1);
             rollupUpdates[0] =
-                RollupUpdate({rollupId: L2_ROLLUP_ID, currentRoot: L2_GENESIS_STATE, newRoot: s1, etherDelta: 0});
+                RollupUpdate({rollupId: L2_ROLLUP_ID, currentRoot: L2_GENESIS_STATE, newRoot: s1, newEtherBalance: 0});
 
             ExecutionEntry[] memory entries = new ExecutionEntry[](1);
             entries[0].rollupUpdates = rollupUpdates;
@@ -530,7 +531,7 @@ contract IntegrationTestBridge is IntegrationBase {
         });
 
         RollupUpdate[] memory rollupUpdates = new RollupUpdate[](1);
-        rollupUpdates[0] = RollupUpdate({rollupId: L2_ROLLUP_ID, currentRoot: s1, newRoot: s2, etherDelta: 0});
+        rollupUpdates[0] = RollupUpdate({rollupId: L2_ROLLUP_ID, currentRoot: s1, newRoot: s2, newEtherBalance: 0});
 
         // Rolling hash: receiveTokens returns void → success=true, retData="". Target runs on L1 (MAINNET).
         bytes32 retCch =

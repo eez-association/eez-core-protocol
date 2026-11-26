@@ -251,7 +251,7 @@ contract EEZPostBatcherTest is Base {
         bytes32 afterRoot
     )
         internal
-        pure
+        view
         returns (ExecutionEntry memory entry)
     {
         entry = _immediateEntry(rid, beforeRoot, afterRoot);

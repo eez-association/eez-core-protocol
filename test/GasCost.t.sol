@@ -749,8 +749,9 @@ contract GasCost is GasFixture {
         bytes32 newB = keccak256(abi.encodePacked(_getRollupState(rB.id), uint8(0x1)));
 
         RollupUpdate[] memory d = new RollupUpdate[](1);
-        d[0] =
-            RollupUpdate({rollupId: uint64(rB.id), currentRoot: _getRollupState(rB.id), newRoot: newB, etherDelta: 0});
+        d[0] = RollupUpdate({
+            rollupId: uint64(rB.id), currentRoot: _getRollupState(rB.id), newRoot: newB, newEtherBalance: 0
+        });
 
         ExecutionEntry[] memory e = new ExecutionEntry[](1);
         e[0].rollupUpdates = d;

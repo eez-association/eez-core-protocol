@@ -45,7 +45,7 @@ contract RevertingTarget {
 }
 
 /// @notice Receives ETH from an entry call and forwards part of it into a proxy as a
-///         reentrant cross-chain call (exercises the `_entryEtherDelta` accounting).
+///         reentrant cross-chain call (exercises the `_entryTotalAvailableEther` accounting).
 contract ValueForwarder {
     address public peer;
 
@@ -135,7 +135,7 @@ contract EEZTest is Base {
         bytes32 root
     )
         internal
-        pure
+        view
         returns (ExecutionEntry[] memory out)
     {
         out = new ExecutionEntry[](entries.length + 1);
@@ -149,7 +149,7 @@ contract EEZTest is Base {
     ///         immediate prefix so a queued L2Tx can legally sit behind it (the
     ///         `ImmediateCountStrandsLeadingL2Tx` guard forbids a leading L2Tx at the boundary). Never
     ///         consumed by these tests, so its state values are placeholders.
-    function _boundaryEntry(uint256 rid) internal pure returns (ExecutionEntry memory entry) {
+    function _boundaryEntry(uint256 rid) internal view returns (ExecutionEntry memory entry) {
         entry = _immediateEntry(rid, bytes32(0), bytes32(0));
         entry.proxyEntryHash = keccak256("boundary"); // non-zero ⇒ not an L2Tx
         entry.rollingHash = _hEntryBegin(entry.rollupUpdates, entry.proxyEntryHash);
@@ -364,10 +364,12 @@ contract EEZTest is Base {
         RollupHandle memory r2 = _makeRollup(bytes32(0));
 
         RollupUpdate[] memory deltas = new RollupUpdate[](2);
-        deltas[0] =
-            RollupUpdate({rollupId: uint64(r1.id), currentRoot: bytes32(0), newRoot: keccak256("s1"), etherDelta: 0});
-        deltas[1] =
-            RollupUpdate({rollupId: uint64(r2.id), currentRoot: bytes32(0), newRoot: keccak256("s2"), etherDelta: 0});
+        deltas[0] = RollupUpdate({
+            rollupId: uint64(r1.id), currentRoot: bytes32(0), newRoot: keccak256("s1"), newEtherBalance: 0
+        });
+        deltas[1] = RollupUpdate({
+            rollupId: uint64(r2.id), currentRoot: bytes32(0), newRoot: keccak256("s2"), newEtherBalance: 0
+        });
 
         ExecutionEntry[] memory entries = new ExecutionEntry[](1);
         entries[0] = _shellEntry(r1.id, deltas); // any rollup in batch is fine for inline
@@ -653,10 +655,10 @@ contract EEZTest is Base {
 
         RollupUpdate[] memory deltas = new RollupUpdate[](2);
         deltas[0] = RollupUpdate({
-            rollupId: uint64(r1.id), currentRoot: bytes32(0), newRoot: keccak256("s1"), etherDelta: -2 ether
+            rollupId: uint64(r1.id), currentRoot: bytes32(0), newRoot: keccak256("s1"), newEtherBalance: 3 ether
         });
         deltas[1] = RollupUpdate({
-            rollupId: uint64(r2.id), currentRoot: bytes32(0), newRoot: keccak256("s2"), etherDelta: 2 ether
+            rollupId: uint64(r2.id), currentRoot: bytes32(0), newRoot: keccak256("s2"), newEtherBalance: 2 ether
         });
 
         ExecutionEntry[] memory entries = new ExecutionEntry[](1);
@@ -676,11 +678,11 @@ contract EEZTest is Base {
     function test_PostBatch_EtherDeltasNonZeroSum_ImmediateSkipped() public {
         RollupHandle memory r = _makeRollup(bytes32(0));
         _fundRollup(r.id, 5 ether);
-        RollupUpdate[] memory deltas = _oneDelta(r.id, bytes32(0), keccak256("s1"), 1 ether);
+        RollupUpdate[] memory deltas = _oneDelta(r.id, bytes32(0), keccak256("s1"), 6 ether); // 5 held, no flows
         ExecutionEntry[] memory entries = new ExecutionEntry[](1);
         entries[0] = _shellEntry(r.id, deltas);
         entries[0].rollingHash = _hEntryBegin(deltas, bytes32(0));
-        // EtherDeltaMismatch raised inside the immediate L2Tx run → caught → L2TxSkipped.
+        // EtherBalanceMismatch raised inside the immediate L2Tx run → caught → L2TxSkipped.
         // A surviving no-op keeps the run from being 100% failed (AllImmediateL2TxsFailed).
         entries = _withNoopImmediate(entries, r.id, bytes32(0));
         vm.expectEmit(true, false, false, false);
@@ -690,17 +692,17 @@ contract EEZTest is Base {
         assertEq(_getRollupEtherBalance(r.id), 5 ether);
     }
 
-    function test_PostBatch_InsufficientRollupBalance_ImmediateSkipped() public {
+    function test_PostBatch_UnfundedRollupClaimsBalance_ImmediateSkipped() public {
         RollupHandle memory r = _makeRollup(bytes32(0));
-        RollupUpdate[] memory deltas = _oneDelta(r.id, bytes32(0), keccak256("s1"), -1 ether);
+        RollupUpdate[] memory deltas = _oneDelta(r.id, bytes32(0), keccak256("s1"), 1 ether); // holds nothing
         ExecutionEntry[] memory entries = new ExecutionEntry[](1);
         entries[0] = _shellEntry(r.id, deltas);
         entries[0].rollingHash = _hEntryBegin(deltas, bytes32(0));
-        // InsufficientRollupBalance raised inside the immediate L2Tx run → caught → L2TxSkipped.
+        // EtherBalanceMismatch raised inside the immediate L2Tx run → caught → L2TxSkipped.
         // A surviving no-op keeps the run from being 100% failed (AllImmediateL2TxsFailed).
         entries = _withNoopImmediate(entries, r.id, bytes32(0));
         vm.expectEmit(true, false, false, true, address(rollups));
-        emit EEZ.L2TxSkipped(0, abi.encodeWithSelector(EEZ.InsufficientRollupBalance.selector));
+        emit EEZ.L2TxSkipped(0, abi.encodeWithSelector(EEZ.EtherBalanceMismatch.selector));
         _postBatchOne(r, entries, _emptyStaticEntries(), 2, 0);
         assertEq(_getRollupState(r.id), bytes32(0));
         assertEq(_getRollupEtherBalance(r.id), 0);
@@ -711,7 +713,7 @@ contract EEZTest is Base {
     ///         cross-chain call. Net for the rollup: -0.5 ether.
     function _reentrantValueEntry(
         uint64 rid,
-        int192 etherDelta
+        uint192 newEtherBalance
     )
         internal
         returns (ExecutionEntry[] memory entries, ValueForwarder forwarder)
@@ -725,7 +727,7 @@ contract EEZTest is Base {
             _ccHash(NOT_STATIC_CALL, address(forwarder), MAINNET_ROLLUP_ID, L2_REMOTE, rid, 1.5 ether, depositData);
 
         bytes memory forwardData = abi.encodeCall(ValueForwarder.forward, (1.5 ether));
-        RollupUpdate[] memory deltas = _oneDelta(rid, bytes32(0), keccak256("s1"), etherDelta);
+        RollupUpdate[] memory deltas = _oneDelta(rid, bytes32(0), keccak256("s1"), newEtherBalance);
 
         // Rolling hash: the reentrant call fires right after the top call's CALL_BEGIN, so its
         // position key is keyed on `_rollingHash` at that instant. A SUCCESS frame folds
@@ -761,7 +763,7 @@ contract EEZTest is Base {
         _fundRollup(rid, 3 ether); // 1 ether remains available before the nested receipt.
 
         // 2 ether out at the top level, 1.5 ether back in reentrantly → net -0.5 ether.
-        (ExecutionEntry[] memory entries, ValueForwarder forwarder) = _reentrantValueEntry(rid, -0.5 ether);
+        (ExecutionEntry[] memory entries, ValueForwarder forwarder) = _reentrantValueEntry(rid, 2.5 ether);
         _postBatchAutoTransient(r, entries);
 
         assertEq(_getRollupState(rid), keccak256("s1"));
@@ -775,9 +777,9 @@ contract EEZTest is Base {
         uint64 rid = uint64(r.id);
         _fundRollup(rid, 2 ether);
 
-        // Delta pretends the reentrant 1.5 ether never came back → EtherDeltaMismatch
+        // Closing balance pretends the reentrant 1.5 ether never came back → EtherBalanceMismatch
         // inside the immediate L2Tx run → caught → L2TxSkipped, all rolled back.
-        (ExecutionEntry[] memory entries, ValueForwarder forwarder) = _reentrantValueEntry(rid, -2 ether);
+        (ExecutionEntry[] memory entries, ValueForwarder forwarder) = _reentrantValueEntry(rid, 0);
         // A surviving no-op keeps the run from being 100% failed (AllImmediateL2TxsFailed).
         entries = _withNoopImmediate(entries, rid, bytes32(0));
         vm.expectEmit(true, false, false, false);
@@ -822,7 +824,7 @@ contract EEZTest is Base {
     function _nestedOutflowEntry(
         uint64 rid,
         address sink,
-        int192 etherDelta
+        uint192 newEtherBalance
     )
         internal
         returns (ExecutionEntry[] memory entries, ValueForwarder forwarder)
@@ -840,7 +842,7 @@ contract EEZTest is Base {
         // Consumed INSIDE the nested frame — sends 1 ether out of EEZ to `sink`.
         L2ToL1Call[] memory subCalls = _oneCall(_call(L2_SENDER, rid, sink, 1 ether, ""));
 
-        RollupUpdate[] memory deltas = _oneDelta(rid, bytes32(0), keccak256("s1"), etherDelta);
+        RollupUpdate[] memory deltas = _oneDelta(rid, bytes32(0), keccak256("s1"), newEtherBalance);
 
         bytes32 cchTop =
             _ccHash(NOT_STATIC_CALL, L2_SENDER, rid, address(forwarder), MAINNET_ROLLUP_ID, 2 ether, forwardData);
@@ -891,8 +893,7 @@ contract EEZTest is Base {
         _fundRollup(rid, 2 ether);
         TestTarget sink = new TestTarget();
 
-        (ExecutionEntry[] memory entries, ValueForwarder forwarder) =
-            _nestedOutflowEntry(rid, address(sink), -1.5 ether);
+        (ExecutionEntry[] memory entries, ValueForwarder forwarder) = _nestedOutflowEntry(rid, address(sink), 0.5 ether);
         _postBatchAutoTransient(r, entries);
 
         assertEq(_getRollupState(rid), keccak256("s1"), "entry must apply");
@@ -907,7 +908,7 @@ contract EEZTest is Base {
         uint64 rid = uint64(r.id);
         _fundRollup(rid, 2 ether);
         TestTarget sink = new TestTarget();
-        (ExecutionEntry[] memory entries,) = _nestedOutflowEntry(rid, address(sink), -1.5 ether);
+        (ExecutionEntry[] memory entries,) = _nestedOutflowEntry(rid, address(sink), 0.5 ether);
 
         vm.recordLogs();
         _postBatchAutoTransient(r, entries);
@@ -936,7 +937,7 @@ contract EEZTest is Base {
         _fundRollup(rid, 2 ether);
         TestTarget sink = new TestTarget();
 
-        (ExecutionEntry[] memory entries,) = _nestedOutflowEntry(rid, address(sink), -0.5 ether);
+        (ExecutionEntry[] memory entries,) = _nestedOutflowEntry(rid, address(sink), 1.5 ether);
         // A surviving no-op keeps the run from being 100% failed (AllImmediateL2TxsFailed).
         entries = _withNoopImmediate(entries, rid, bytes32(0));
         vm.expectEmit(true, false, false, false);

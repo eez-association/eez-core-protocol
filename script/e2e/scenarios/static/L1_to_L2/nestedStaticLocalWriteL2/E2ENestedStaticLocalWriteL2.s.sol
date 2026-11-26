@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {e2eRollupId} from "../../../shared/E2EHelpers.sol";
+import {e2eRollupId, closingEtherBalance} from "../../../shared/E2EHelpers.sol";
 
 // Included in automatic all/default runs; live support is checked by network verification.
 
@@ -147,8 +147,12 @@ abstract contract NestedStaticLocalWriteL2Actions is Script {
 
     function _deltas() internal view returns (RollupUpdate[] memory deltas) {
         deltas = new RollupUpdate[](1);
-        deltas[0] =
-            RollupUpdate({rollupId: e2eRollupId(), currentRoot: INITIAL_ROOT, newRoot: FINAL_ROOT, etherDelta: 0});
+        deltas[0] = RollupUpdate({
+            rollupId: e2eRollupId(),
+            currentRoot: INITIAL_ROOT,
+            newRoot: FINAL_ROOT,
+            newEtherBalance: closingEtherBalance(e2eRollupId(), 0)
+        });
     }
 
     function _l1Call(

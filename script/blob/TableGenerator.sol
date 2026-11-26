@@ -85,6 +85,7 @@ contract TableGenerator is TestHashes {
     mapping(uint64 => bool) internal _rollupSeen;
     mapping(uint64 => bool) internal _ledgerInit;
     mapping(uint64 => bytes32) internal _ledger;
+    mapping(uint64 => uint256) internal _balanceLedger; // live L1 ether balance, advanced with `_ledger`
 
     // ── walk state ──
     struct Ctx {
@@ -137,6 +138,7 @@ contract TableGenerator is TestHashes {
     mapping(uint256 => uint64[]) internal _savedLedgerIds;
     mapping(uint256 => mapping(uint64 => bool)) internal _ledgerSaved;
     mapping(uint256 => mapping(uint64 => bytes32)) internal _savedLedger;
+    mapping(uint256 => mapping(uint64 => uint256)) internal _savedBalanceLedger;
     mapping(uint64 => uint256) internal _originCursor;
 
     // ──────────────────────────────────────────────
@@ -148,6 +150,9 @@ contract TableGenerator is TestHashes {
     function genesisRoot(uint64 rid) public pure returns (bytes32) {
         return blobGenesisRoot(rid);
     }
+
+    /// @notice L1 ether balance every rollup holds before the first entry (the harness funds it).
+    uint256 public constant GENESIS_ETHER_BALANCE = 10_000 ether;
 
     /// @param gasByNode Observed `callGas` per store node id (0 for L1-sourced and static nodes) —
     ///        folded into the source-side keys of calls leaving an L2.
@@ -611,6 +616,7 @@ contract TableGenerator is TestHashes {
             uint64[] storage ids = _savedLedgerIds[scope.id];
             for (uint256 i; i < ids.length; i++) {
                 _ledger[ids[i]] = _savedLedger[scope.id][ids[i]];
+                _balanceLedger[ids[i]] = _savedBalanceLedger[scope.id][ids[i]];
             }
         }
         _scopes.pop();
@@ -717,13 +723,15 @@ contract TableGenerator is TestHashes {
             uint64 rid = sorted[i];
             bytes32 cur = _ledgerGet(rid);
             bytes32 newRoot = keccak256(abi.encodePacked("blobfw-step", cur, idx));
+            int256 closing = int256(_balanceLedger[rid]) + _l1Ether[idx][rid];
+            if (closing < 0) revert GeneratorInvariant("negative rollup ether balance", NO_NODE);
             entry.rollupUpdates
                 .push(
                     RollupUpdate({
-                        rollupId: rid, currentRoot: cur, newRoot: newRoot, etherDelta: int192(_l1Ether[idx][rid])
+                        rollupId: rid, currentRoot: cur, newRoot: newRoot, newEtherBalance: uint192(uint256(closing))
                     })
                 );
-            _ledgerSet(rid, newRoot);
+            _ledgerSet(rid, newRoot, uint256(closing));
         }
 
         Ctx storage ctx = _ctx[L1_CHAIN];
@@ -735,11 +743,14 @@ contract TableGenerator is TestHashes {
     }
 
     /// @notice Undoes the ledger advance of a failed (success = false) L1 entry — its
-    ///         consumption reverts, so the live roots stay at the entry's currentRoot.
+    ///         consumption reverts, so the live roots and balances stay at the entry's opening values.
     function _rollbackLedgerForEntry(uint256 idx) internal {
         ExecutionEntry storage entry = _l1Entries[idx];
         for (uint256 i = 0; i < entry.rollupUpdates.length; i++) {
-            _ledger[entry.rollupUpdates[i].rollupId] = entry.rollupUpdates[i].currentRoot;
+            RollupUpdate storage update = entry.rollupUpdates[i];
+            _ledger[update.rollupId] = update.currentRoot;
+            _balanceLedger[update.rollupId] =
+                uint256(int256(uint256(update.newEtherBalance)) - _l1Ether[idx][update.rollupId]);
         }
     }
 
@@ -766,20 +777,23 @@ contract TableGenerator is TestHashes {
         if (!_ledgerInit[rid]) {
             _ledgerInit[rid] = true;
             _ledger[rid] = genesisRoot(rid);
+            _balanceLedger[rid] = GENESIS_ETHER_BALANCE;
         }
         return _ledger[rid];
     }
 
-    function _ledgerSet(uint64 rid, bytes32 root) internal {
+    function _ledgerSet(uint64 rid, bytes32 root, uint256 etherBalance) internal {
         for (uint256 i; i < _scopes.length; i++) {
             RollbackScope storage scope = _scopes[i];
             if (scope.rootLevel && scope.host == L1_CHAIN && !_ledgerSaved[scope.id][rid]) {
                 _ledgerSaved[scope.id][rid] = true;
                 _savedLedger[scope.id][rid] = _ledger[rid];
+                _savedBalanceLedger[scope.id][rid] = _balanceLedger[rid];
                 _savedLedgerIds[scope.id].push(rid);
             }
         }
         _ledger[rid] = root;
+        _balanceLedger[rid] = etherBalance;
     }
 
     // ──────────────────────────────────────────────

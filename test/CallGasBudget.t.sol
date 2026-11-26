@@ -300,7 +300,7 @@ contract CallGasBudgetL1Test is Base {
         L2ToL1Call memory c = _call(L2_SENDER, uint64(r.id), recipient, 1 ether, hex"12345678");
         c.gas = 100_000;
         ExecutionEntry[] memory entries = new ExecutionEntry[](1);
-        entries[0] = _shellEntry(r.id, _oneDelta(r.id, bytes32(0), keccak256("next"), -1 ether));
+        entries[0] = _shellEntry(r.id, _oneDelta(r.id, bytes32(0), keccak256("next"), 0));
         entries[0].l2ToL1Calls = _oneCall(c);
         bytes32 identity = _ccHash(false, L2_SENDER, uint64(r.id), recipient, 0, 1 ether, c.data);
         entries[0].rollingHash = _oneCallHash(entries[0].rollupUpdates, bytes32(0), identity, true, "");

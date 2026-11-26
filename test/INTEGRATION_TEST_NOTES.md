@@ -34,15 +34,15 @@ Legend: `A` = CounterAndProxy on L1, `B` = Counter on L2, `C` = Counter on L1,
 ## Related suites
 
 - `IntegrationTestBridge.t.sol` — ether/token bridging and a full lock → mint → burn → release
-  roundtrip (value flow + `etherDelta` deltas).
+  roundtrip (value flow + `newEtherBalance` closing balances).
 - `IntegrationTestFlashLoan.t.sol` — atomic cross-chain flash loan (borrow on L1, bridge to L2,
   claim NFT, bridge back, repay).
 
 ## Open questions / future work
 
-1. **ETH value transfers**: scenarios with non-zero `value`, `etherDelta` accounting in state
-   deltas, and negative deltas (rollup sends ETH out). (`IntegrationTestBridge` covers some
-   value flow; the delta-accounting matrix is not systematic.)
+1. **ETH value transfers**: scenarios with non-zero `value`, `newEtherBalance` closing
+   balances, and outflows (rollup sends ETH out). (`IntegrationTestBridge` covers some
+   value flow; the balance-accounting matrix is not systematic.)
 2. **Deeper nesting**: 3+ levels of same-manager reentry and multiple sibling reentrant calls
    (partial coverage exists in `script/e2e/scenarios/nested/L1_to_L2/deepNested/`).
 3. **Multiple rollups**: cross-chain calls spanning 3+ rollups with interleaved per-rollup

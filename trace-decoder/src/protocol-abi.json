@@ -114,9 +114,9 @@
                   "internalType": "uint64"
                 },
                 {
-                  "name": "etherDelta",
-                  "type": "int192",
-                  "internalType": "int192"
+                  "name": "newEtherBalance",
+                  "type": "uint192",
+                  "internalType": "uint192"
                 },
                 {
                   "name": "currentRoot",
@@ -685,9 +685,9 @@
                       "internalType": "uint64"
                     },
                     {
-                      "name": "etherDelta",
-                      "type": "int192",
-                      "internalType": "int192"
+                      "name": "newEtherBalance",
+                      "type": "uint192",
+                      "internalType": "uint192"
                     },
                     {
                       "name": "currentRoot",
@@ -1494,7 +1494,7 @@
     },
     {
       "type": "error",
-      "name": "EtherDeltaMismatch",
+      "name": "EtherBalanceMismatch",
       "inputs": []
     },
     {
@@ -1584,11 +1584,6 @@
     },
     {
       "type": "error",
-      "name": "InsufficientRollupBalance",
-      "inputs": []
-    },
-    {
-      "type": "error",
       "name": "InvalidProof",
       "inputs": []
     },
@@ -1646,6 +1641,11 @@
     {
       "type": "error",
       "name": "PostBatchReentry",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "ProxyDeploymentFailed",
       "inputs": []
     },
     {
@@ -3410,6 +3410,11 @@
     {
       "type": "error",
       "name": "NotSelf",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "ProxyDeploymentFailed",
       "inputs": []
     },
     {

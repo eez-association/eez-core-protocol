@@ -71,7 +71,7 @@ contract EEZPooledEtherTest is Base {
     function _entry(
         uint256 amount,
         uint256 repay,
-        int192 delta,
+        uint192 newEtherBalance,
         bool revertAfter
     )
         internal
@@ -81,7 +81,7 @@ contract EEZPooledEtherTest is Base {
         uint64 rid = uint64(borrowerRollup.id);
         bytes memory data = abi.encodeCall(PooledEtherBorrower.borrow, (repay, revertAfter));
         entries = new ExecutionEntry[](1);
-        entries[0] = _shellEntry(rid, _oneDelta(rid, bytes32(0), NEW_ROOT, delta));
+        entries[0] = _shellEntry(rid, _oneDelta(rid, bytes32(0), NEW_ROOT, newEtherBalance));
         entries[0].l2ToL1Calls = _oneCall(_call(L2_SENDER, rid, address(borrower), amount, data));
         bytes32 callHash = _ccHash(NOT_STATIC_CALL, L2_SENDER, rid, address(borrower), MAINNET_ROLLUP_ID, amount, data);
         bytes32 h = _hCallBegin(_hEntryBegin(entries[0].rollupUpdates, bytes32(0)), callHash);
@@ -180,7 +180,7 @@ contract EEZPooledEtherTest is Base {
 
     function test_OwnFundsCanBeSentAndRepaid() public {
         _fundRollup(borrowerRollup.id, 10 ether);
-        _postDeferred(_entry(10 ether, 10 ether, 0, false));
+        _postDeferred(_entry(10 ether, 10 ether, 10 ether, false));
         rollups.executeL2Txs(uint64(borrowerRollup.id));
         assertEq(borrower.received(), 10 ether);
         assertEq(borrower.poolDuringCall(), 10 ether);
@@ -191,8 +191,8 @@ contract EEZPooledEtherTest is Base {
 
     function test_ClaimingZeroDeltaWithoutFullRepaymentStillReverts() public {
         _fundRollup(borrowerRollup.id, 10 ether);
-        _postDeferred(_entry(10 ether, 9 ether, 0, false));
-        vm.expectRevert(EEZ.EtherDeltaMismatch.selector);
+        _postDeferred(_entry(10 ether, 9 ether, 10 ether, false));
+        vm.expectRevert(EEZ.EtherBalanceMismatch.selector);
         rollups.executeL2Txs(uint64(borrowerRollup.id));
         assertEq(address(rollups).balance, 20 ether);
         assertEq(_getRollupEtherBalance(borrowerRollup.id), 10 ether);
@@ -201,14 +201,14 @@ contract EEZPooledEtherTest is Base {
 
     function _plainCallsEntry(
         L2ToL1Call[] memory calls,
-        int192 delta
+        uint192 newEtherBalance
     )
         internal
         view
         returns (ExecutionEntry[] memory entries)
     {
         entries = new ExecutionEntry[](1);
-        entries[0] = _shellEntry(borrowerRollup.id, _oneDelta(borrowerRollup.id, bytes32(0), NEW_ROOT, delta));
+        entries[0] = _shellEntry(borrowerRollup.id, _oneDelta(borrowerRollup.id, bytes32(0), NEW_ROOT, newEtherBalance));
         entries[0].l2ToL1Calls = calls;
         bytes32 h = _hEntryBegin(entries[0].rollupUpdates, bytes32(0));
         for (uint256 i; i < calls.length; ++i) {
@@ -231,7 +231,6 @@ contract EEZPooledEtherTest is Base {
         address sink = makeAddr("sink");
         calls[1] = _call(L2_SENDER, uint64(borrowerRollup.id), sink, 10 ether, "");
         entries[0].l2ToL1Calls = calls;
-        entries[0].rollupUpdates[0].etherDelta = -10 ether;
         entries[0].rollingHash = _hCallEnd(_hCallBegin(entries[0].rollingHash, _callHash(calls[1])), true, "");
         _postDeferred(entries);
         rollups.executeL2Txs(uint64(borrowerRollup.id));
@@ -248,7 +247,7 @@ contract EEZPooledEtherTest is Base {
         calls[0] = _call(L2_SENDER, uint64(borrowerRollup.id), sink, 10 ether, "");
         calls[0].revertNextNCalls = 1;
         calls[1] = _call(L2_SENDER, uint64(borrowerRollup.id), sink, 10 ether, "");
-        _postDeferred(_plainCallsEntry(calls, -10 ether));
+        _postDeferred(_plainCallsEntry(calls, 0));
         rollups.executeL2Txs(uint64(borrowerRollup.id));
         assertEq(sink.balance, 10 ether);
         assertEq(address(rollups).balance, 10 ether);
@@ -274,7 +273,7 @@ contract EEZPooledEtherTest is Base {
         L2ToL1Call[] memory calls = new L2ToL1Call[](2);
         calls[0] = _call(L2_SENDER, uint64(borrowerRollup.id), sink, 6 ether, "");
         calls[1] = _call(L2_SENDER, uint64(borrowerRollup.id), sink, 5 ether, "");
-        _postDeferred(_plainCallsEntry(calls, -11 ether));
+        _postDeferred(_plainCallsEntry(calls, 0));
         vm.expectRevert(EEZ.InsufficientEntryBalance.selector);
         rollups.executeL2Txs(uint64(borrowerRollup.id));
         assertEq(sink.balance, 0);
@@ -289,7 +288,7 @@ contract EEZPooledEtherTest is Base {
         address sink = makeAddr("withdrawal recipient");
         for (uint256 i; i < 2; ++i) {
             L2ToL1Call memory c = _call(L2_SENDER, ids[i], sink, amounts[i], "");
-            entries[i] = _shellEntry(ids[i], _oneDelta(ids[i], bytes32(0), NEW_ROOT, -int192(int256(amounts[i]))));
+            entries[i] = _shellEntry(ids[i], _oneDelta(ids[i], bytes32(0), NEW_ROOT, 0)); // each withdraws its whole balance
             entries[i].l2ToL1Calls = _oneCall(c);
             entries[i].rollingHash = _oneCallHash(entries[i].rollupUpdates, bytes32(0), _callHash(c), true, "");
         }
@@ -323,7 +322,8 @@ contract EEZPooledEtherTest is Base {
         internal
         returns (ExecutionEntry[] memory entries, address sink)
     {
-        entries = _entry(10 ether, repay, expectFailure ? int192(0) : -int192(int256(10 ether + spend - repay)), false);
+        // Borrower opens with 10 ETH: sends 10, gets `repay` back, spends `spend`.
+        entries = _entry(10 ether, repay, expectFailure ? uint192(10 ether) : uint192(repay - spend), false);
         sink = makeAddr("nestedSink");
         L2ToL1Call memory nestedCall = _call(L2_SENDER, uint64(borrowerRollup.id), sink, spend, "");
         entries[0].expectedL1ToL2Calls[0].l2ToL1Calls = _oneCall(nestedCall);
@@ -377,11 +377,11 @@ contract EEZPooledEtherTest is Base {
         _postBatchOne(borrowerRollup, queued, _emptyStaticEntries(), 0, 0);
     }
 
-    /// @dev One L2Tx entry sending `amount` to `sink`, claiming `delta` for the borrower rollup.
+    /// @dev One L2Tx entry sending `amount` to `sink`, claiming `newEtherBalance` for the borrower rollup.
     function _sendEntry(
         address sink,
         uint256 amount,
-        int192 delta,
+        uint192 newEtherBalance,
         uint16 revertNextNCalls
     )
         internal
@@ -390,7 +390,7 @@ contract EEZPooledEtherTest is Base {
     {
         L2ToL1Call[] memory calls = _oneCall(_call(L2_SENDER, uint64(borrowerRollup.id), sink, amount, ""));
         calls[0].revertNextNCalls = revertNextNCalls;
-        return _plainCallsEntry(calls, delta)[0];
+        return _plainCallsEntry(calls, newEtherBalance)[0];
     }
 
     /// @dev Runs the L2Tx candidates and checks that only the valid one (10 ETH to `sink`) took effect.
@@ -405,8 +405,8 @@ contract EEZPooledEtherTest is Base {
         _fundRollup(borrowerRollup.id, 10 ether);
         address sink = makeAddr("sink");
         ExecutionEntry[] memory candidates = new ExecutionEntry[](2);
-        candidates[0] = _sendEntry(sink, 11 ether, -11 ether, 0); // InsufficientEntryBalance
-        candidates[1] = _sendEntry(sink, 10 ether, -10 ether, 0);
+        candidates[0] = _sendEntry(sink, 11 ether, 0, 0); // InsufficientEntryBalance
+        candidates[1] = _sendEntry(sink, 10 ether, 0, 0);
         _postDeferredCandidates(candidates);
         rollups.executeL2Txs(uint64(borrowerRollup.id));
         _assertValidCandidateRan(sink);
@@ -416,19 +416,19 @@ contract EEZPooledEtherTest is Base {
         _fundRollup(borrowerRollup.id, 10 ether);
         address sink = makeAddr("sink");
         ExecutionEntry[] memory candidates = new ExecutionEntry[](2);
-        candidates[0] = _sendEntry(sink, 11 ether, 0, 1); // UnexpectedContextRevert(InsufficientEntryBalance())
-        candidates[1] = _sendEntry(sink, 10 ether, -10 ether, 0);
+        candidates[0] = _sendEntry(sink, 11 ether, 10 ether, 1); // UnexpectedContextRevert(InsufficientEntryBalance())
+        candidates[1] = _sendEntry(sink, 10 ether, 0, 0);
         _postDeferredCandidates(candidates);
         rollups.executeL2Txs(uint64(borrowerRollup.id));
         _assertValidCandidateRan(sink);
     }
 
-    function test_Retry_PastEtherDeltaMismatch() public {
+    function test_Retry_PastEtherBalanceMismatch() public {
         _fundRollup(borrowerRollup.id, 10 ether);
         address sink = makeAddr("sink");
         ExecutionEntry[] memory candidates = new ExecutionEntry[](2);
-        candidates[0] = _sendEntry(sink, 10 ether, 0, 0); // hash matches, wrong delta: EtherDeltaMismatch
-        candidates[1] = _sendEntry(sink, 10 ether, -10 ether, 0);
+        candidates[0] = _sendEntry(sink, 10 ether, 10 ether, 0); // hash matches, wrong balance: EtherBalanceMismatch
+        candidates[1] = _sendEntry(sink, 10 ether, 0, 0);
         _postDeferredCandidates(candidates);
         rollups.executeL2Txs(uint64(borrowerRollup.id));
         _assertValidCandidateRan(sink);
@@ -471,9 +471,9 @@ contract EEZPooledEtherTest is Base {
         _fundRollup(borrowerRollup.id, 10 ether);
         address sink = makeAddr("sink");
         ExecutionEntry[] memory candidates = new ExecutionEntry[](2);
-        candidates[0] = _sendEntry(sink, 10 ether, -10 ether, 0);
+        candidates[0] = _sendEntry(sink, 10 ether, 0, 0);
         candidates[0].rollingHash = keccak256("wrong hash"); // RollingHashMismatch
-        candidates[1] = _sendEntry(sink, 11 ether, -11 ether, 0); // InsufficientEntryBalance
+        candidates[1] = _sendEntry(sink, 11 ether, 0, 0); // InsufficientEntryBalance
         _postDeferredCandidates(candidates);
         vm.expectRevert(EEZ.InsufficientEntryBalance.selector);
         rollups.executeL2Txs(uint64(borrowerRollup.id));
@@ -486,8 +486,8 @@ contract EEZPooledEtherTest is Base {
         _fundRollup(borrowerRollup.id, 10 ether);
         address sink = makeAddr("sink");
         ExecutionEntry[] memory candidates = new ExecutionEntry[](2);
-        candidates[0] = _sendEntry(sink, 11 ether, -11 ether, 0); // InsufficientEntryBalance
-        candidates[1] = _sendEntry(sink, 10 ether, -10 ether, 0);
+        candidates[0] = _sendEntry(sink, 11 ether, 0, 0); // InsufficientEntryBalance
+        candidates[1] = _sendEntry(sink, 10 ether, 0, 0);
         candidates[1].rollingHash = keccak256("wrong hash"); // RollingHashMismatch
         _postDeferredCandidates(candidates);
         vm.expectRevert(EEZBase.RollingHashMismatch.selector);
@@ -584,7 +584,7 @@ contract EEZPooledEtherTest is Base {
         L2ToL1Call[] memory calls = _oneCall(_call(L2_SENDER, uint64(borrowerRollup.id), sink, 10 ether, ""));
         ExecutionEntry[] memory entries = _plainCallsEntry(calls, 0);
         RollupUpdate[] memory updates = new RollupUpdate[](2);
-        updates[0] = RollupUpdate(uint64(lender.id), -10 ether, bytes32(0), NEW_ROOT);
+        updates[0] = RollupUpdate(uint64(lender.id), 0, bytes32(0), NEW_ROOT);
         updates[1] = RollupUpdate(uint64(borrowerRollup.id), 0, bytes32(0), NEW_ROOT);
         entries[0].rollupUpdates = updates;
         entries[0].rollingHash = _oneCallHash(updates, bytes32(0), _callHash(calls[0]), true, "");

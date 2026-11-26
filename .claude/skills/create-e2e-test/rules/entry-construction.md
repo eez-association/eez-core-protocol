@@ -59,8 +59,11 @@ Build with `RollingHashBuilder`, replaying exactly what the contract folds:
 `StateUpdate.currentState`/`newState` are LOCAL PLACEHOLDERS in e2e tables
 (`keccak256("l2-initial-state")` is what `DeployInfra` registers; pick a fresh
 `keccak256("l2-state-after-<scenario>")` per scenario). The verifier never
-equality-checks roots against chain data — only `rollupId` + `etherDelta` compare
-exactly; roots are checked structurally (chain contiguity, movement, live settlement).
+equality-checks roots against chain data — only `rollupId` compares exactly; roots are
+checked structurally (chain contiguity, movement, live settlement).
+`newEtherBalance` is the rollup's absolute closing L1 balance: build it with
+`closingEtherBalance(e2eRollupId(), <net ether flow>)` (E2EHelpers — reads the live
+balance from `ROLLUPS`). The verifier does not compare it.
 Every entry needs ≥1 `StateUpdate`, and every touched rollup (destination + every
 call's `sourceRollupId`) must be in the update set (proxy protection, on-chain).
 
@@ -87,7 +90,7 @@ NOTE in a green run as a bug.
 |---|---|
 | Simplest L1→L2, precomputed return | `script/e2e/scenarios/one_way/L1_to_L2/counter/E2ECounter.s.sol` |
 | Simplest L2→L1 (zero-hash L1 entry) | `script/e2e/scenarios/one_way/L2_to_L1/counterL2/E2ECounterL2.s.sol` |
-| Value transfer + etherDelta | `script/e2e/scenarios/one_way/L1_to_L2/bridge/E2EBridge.s.sol` |
+| Value transfer + newEtherBalance | `script/e2e/scenarios/one_way/L1_to_L2/bridge/E2EBridge.s.sol` |
 | Same key consumed twice | `script/e2e/scenarios/multi_call/L1_to_L2/multi-call-twice/E2EMultiCallTwice.s.sol` (mirror: `multi_call/L2_to_L1/multi-call-twiceL2`) |
 | Same key, one user tx PER consumption (fire-and-forget burst on devnet) | `script/e2e/scenarios/multi_tx/L1_to_L2/counter-multi-tx/E2ECounterMultiTx.s.sol` |
 | Different keys sequentially | `script/e2e/scenarios/multi_call/L1_to_L2/multi-call-two-diff/E2EMultiCallTwoDiff.s.sol` (mirror: `multi_call/L2_to_L1/multi-call-two-diffL2`) |

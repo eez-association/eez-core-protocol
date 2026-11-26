@@ -32,7 +32,7 @@ function batch(callData) {
   return {
     expectedRootPerRollup: [{ rollupId: 1, root: HASH }],
     entries: [{
-      rollupUpdates: [{ rollupId: 1, etherDelta: 0, currentRoot: HASH, newRoot: HASH }],
+      rollupUpdates: [{ rollupId: 1, newEtherBalance: 0, currentRoot: HASH, newRoot: HASH }],
       proxyEntryHash: HASH, l2ToL1Calls: [], expectedL1ToL2Calls: [],
       rollingHash: HASH, destinationRollupId: 1, success: true, returnData: "0x",
     }],

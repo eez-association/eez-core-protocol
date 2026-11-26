@@ -363,6 +363,107 @@ contract GasBreakdown is GasFixture {
         }
     }
 
+    // ── Candidate search: extra gas per rejected candidate before the valid one ──
+
+    /// @dev Consumes the trigger against `entries` (rejected candidates first, the valid one last)
+    ///      and checks that the valid one ran.
+    function _consumeAllGas(ExecutionEntry[] memory entries) internal returns (uint256 gasUsed) {
+        uint256 snapshot = vm.snapshotState();
+        rollups.postAndVerifyBatch(_batch(entries, _emptyStaticEntries(), 0));
+        _coolBench();
+        gasUsed = meter.measure(triggerProxy, alice, "", false).gasUsed;
+        assertEq(rollups.entryQueueIndex(uint64(rA.id)), entries.length, "valid candidate ran");
+        assertTrue(vm.revertToStateAndDelete(snapshot));
+    }
+
+    /// @dev `rejected` copies of `bad` (a matching top-level candidate whose rolling hash is wrong,
+    ///      so its attempt runs its calls and reverts at the hash check), then the valid entry.
+    function _topLevelCandidates(
+        uint256 rejected,
+        uint256 badCalls
+    )
+        internal
+        view
+        returns (ExecutionEntry[] memory entries)
+    {
+        ExecutionEntry memory bad = _executedEntry(_triggerHash(), badCalls);
+        bad.rollingHash = keccak256("rejected candidate");
+        entries = new ExecutionEntry[](rejected + 1);
+        for (uint256 i; i < rejected; i++) {
+            entries[i] = bad;
+        }
+        entries[rejected] = _executedEntry(_triggerHash(), 1);
+    }
+
+    /// @dev Valid candidate: one sink call. Rejected candidates either run no calls (attempt overhead
+    ///      only) or the same sink call (its effects and warm accesses roll back with the attempt).
+    function test_TopLevelCandidateSearch() public {
+        uint256 single = _consumeAllGas(_topLevelCandidates(0, 0));
+        _emit("execute.candidates.top_level.single", single);
+        for (uint256 badCalls; badCalls < 2; badCalls++) {
+            string memory kind = badCalls == 0 ? "no_call" : "1_call";
+            uint256 one = _consumeAllGas(_topLevelCandidates(1, badCalls));
+            uint256 four = _consumeAllGas(_topLevelCandidates(4, badCalls));
+            _emit(string.concat("execute.candidates.top_level.", kind, ".1_rejected"), one);
+            _emit(string.concat("execute.candidates.top_level.", kind, ".4_rejected"), four);
+            _emit(string.concat("execute.candidates.top_level.", kind, ".first_rejected"), one - single);
+            _emit(string.concat("execute.candidates.top_level.", kind, ".extra_rejected"), (four - one) / 3);
+        }
+    }
+
+    /// @dev One reentrant L1-to-L2 call (fixed driver) whose key matches `rejected` rows with a wrong
+    ///      checkpoint before the valid row. Every row predicts one sink call when `badCalls == 1`;
+    ///      the valid row always runs one sink call.
+    function _nestedCandidates(uint256 rejected, uint256 badCalls) internal view returns (ExecutionEntry memory) {
+        RollupUpdate[] memory deltas = _oneDelta(_getRollupState(rA.id));
+        bytes memory data = abi.encodeCall(GasRepeatCaller.repeat, (counterProxyA, 1));
+        L2ToL1Call memory call = _call(actorCaller, uint64(rA.id), address(repeatCaller), 0, data);
+        bytes32 outerHash = _ccHash(NOT_STATIC_CALL, actorCaller, uint64(rA.id), address(repeatCaller), 0, 0, data);
+        bytes32 nestedHash =
+            _ccHash(NOT_STATIC_CALL, address(repeatCaller), 0, address(counterReal), uint64(rA.id), 0, "");
+        L2ToL1Call memory sinkCall = _sinkCall();
+        bytes32 sinkHash = _ccHash(
+            NOT_STATIC_CALL, sinkCall.sourceAddress, uint64(rA.id), address(sink), MAINNET_ROLLUP_ID, 0, sinkCall.data
+        );
+        bytes32 fireHash = _hCallBegin(_hEntryBegin(deltas, _triggerHash()), outerHash);
+        bytes32 key = _expectedL1toL2Hash(nestedHash, fireHash);
+        bytes32 checkpoint = _hCallEnd(_hCallBegin(_hNestedBegin(fireHash, nestedHash), sinkHash), true, "");
+
+        ExpectedL1ToL2Call[] memory expected = new ExpectedL1ToL2Call[](rejected + 1);
+        for (uint256 i; i < rejected; i++) {
+            expected[i] = ExpectedL1ToL2Call({
+                expectedL1toL2Hash: key,
+                l2ToL1Calls: badCalls == 0 ? _emptyCalls() : _oneCall(sinkCall),
+                rollingHash: keccak256("rejected row"),
+                success: true,
+                returnData: abi.encode(uint256(1))
+            });
+        }
+        expected[rejected] = ExpectedL1ToL2Call({
+            expectedL1toL2Hash: key,
+            l2ToL1Calls: _oneCall(sinkCall),
+            rollingHash: checkpoint,
+            success: true,
+            returnData: abi.encode(uint256(1))
+        });
+        bytes32 h = _hCallEnd(_hNestedEnd(checkpoint), true, "");
+        return _entry(deltas, _triggerHash(), _oneCall(call), expected, "", h);
+    }
+
+    function test_NestedCandidateSearch() public {
+        uint256 single = _consumeAllGas(_one(_nestedCandidates(0, 0)));
+        _emit("execute.candidates.nested.single", single);
+        for (uint256 badCalls; badCalls < 2; badCalls++) {
+            string memory kind = badCalls == 0 ? "no_call" : "1_call";
+            uint256 one = _consumeAllGas(_one(_nestedCandidates(1, badCalls)));
+            uint256 four = _consumeAllGas(_one(_nestedCandidates(4, badCalls)));
+            _emit(string.concat("execute.candidates.nested.", kind, ".1_rejected"), one);
+            _emit(string.concat("execute.candidates.nested.", kind, ".4_rejected"), four);
+            _emit(string.concat("execute.candidates.nested.", kind, ".first_rejected"), one - single);
+            _emit(string.concat("execute.candidates.nested.", kind, ".extra_rejected"), (four - one) / 3);
+        }
+    }
+
     function test_AdditionalRollupUpdate() public {
         ExecutionEntry[] memory entries = _saved(1, 0, 0, 0);
         ProofSystemBatchPerVerificationEntries memory one =

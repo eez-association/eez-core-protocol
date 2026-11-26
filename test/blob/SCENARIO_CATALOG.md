@@ -13,6 +13,7 @@ for the exact scripts in the test file.
 | `A`, `B` | rollup ids of L2_A (= 1) and L2_B (= 2); L1 is rollup id 0 |
 | `G_A` | L2_A's pre-tx root (`keccak("blobfw-genesis", A)` on a fresh harness) |
 | `S1_A` | L2_A's post-tx root |
+| `E_A` | L2_A's L1 ether balance before the entry (`TableGenerator.GENESIS_ETHER_BALANCE` on a fresh harness); with no value moved, `newEtherBalance == E_A` |
 | `driver_X` | the tx's origin driver actor on chain X (fires the root calls) |
 | `target_X` | the call-target actor on chain X |
 | `cch(...)` | `computeCrossChainCallHash(isStatic, src, srcRid, dst, dstRid, value, 0, data)` — the destination-kind hash (`callGas = 0`); every hash in the L1 batch uses it |
@@ -65,7 +66,7 @@ An L2_A transaction with no cross-chain calls (raw messages:
 
 ```
 entries = [{
-    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, etherDelta: 0 }],
+    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, newEtherBalance: E_A }],
     proxyEntryHash      = 0x0,                    // pure L2 tx — the L2Tx host
     destinationRollupId = A,
     l2ToL1Calls         = [],                     // nothing lands on L1
@@ -88,7 +89,7 @@ natively; L1 only advances the root.
 
 ```
 entries = [{
-    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, etherDelta: 0 }],
+    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, newEtherBalance: E_A }],
     proxyEntryHash      = cch(false, driver_L1, 0, target_A, A, 0, callData),
     destinationRollupId = A,
     l2ToL1Calls         = [],                     // the call executes on L2_A, not L1
@@ -113,7 +114,7 @@ and was proven.
 
 ```
 entries = [{
-    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, etherDelta: 0 }],
+    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, newEtherBalance: E_A }],
     proxyEntryHash      = 0x0,                    // L2Tx host
     destinationRollupId = A,
     l2ToL1Calls         = [{
@@ -169,7 +170,7 @@ batch replacing the queue can also invalidate it within the verification block.
 
 ```
 entries = [{
-    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, etherDelta: 0 }],
+    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, newEtherBalance: E_A }],
     proxyEntryHash      = 0x0,                    // L2Tx host
     destinationRollupId = A,
     l2ToL1Calls         = [{                      // the read REALLY runs on L1
@@ -205,7 +206,7 @@ suffices.
 
 ```
 entries = [{
-    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, etherDelta: 0 }],
+    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, newEtherBalance: E_A }],
     proxyEntryHash      = cch(false, driver_L1, 0, target_A, A, 0, rootData),
     destinationRollupId = A,
     l2ToL1Calls         = [{                      // the callback REALLY runs on L1
@@ -234,7 +235,7 @@ in its own `l2ToL1Calls` — consuming the entry executes it live on L1.
 
 ```
 entries = [{
-    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, etherDelta: 0 }],
+    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, newEtherBalance: E_A }],
     proxyEntryHash      = 0x0,                    // L2Tx host
     destinationRollupId = A,
     l2ToL1Calls         = [{                      // the root call A→L1
@@ -274,7 +275,7 @@ point. The frame opens `NESTED_BEGIN`, runs its (empty) sub-array, commits with
 
 ```
 entries = [{
-    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, etherDelta: 0 }],
+    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, newEtherBalance: E_A }],
     proxyEntryHash      = cch(false, driver_L1, 0, target_A, A, 0, rootData),
     destinationRollupId = A,
     l2ToL1Calls         = [{
@@ -306,7 +307,7 @@ only its state effects are impossible by construction.
 
 ```
 entries = [{
-    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, etherDelta: 0 }],
+    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, newEtherBalance: E_A }],
     proxyEntryHash      = 0x0,                    // L2Tx host
     destinationRollupId = A,
     l2ToL1Calls         = [{                      // the root call A→L1
@@ -381,7 +382,7 @@ sub-read of A resolves as a STATIC row in the host's reentrant table.
 
 ```
 entries = [{
-    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, etherDelta: 0 }],
+    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, newEtherBalance: E_A }],
     proxyEntryHash      = 0x0,                    // L2Tx host
     destinationRollupId = A,
     l2ToL1Calls         = [{                      // the outer read, run live on L1
@@ -422,8 +423,8 @@ the read that lands on it.
 ```
 entries = [{
     rollupUpdates = [
-        { rollupId: A, currentRoot: G_A, newRoot: S1_A, etherDelta: 0 },
-        { rollupId: B, currentRoot: G_B, newRoot: S1_B, etherDelta: 0 },  // B advances too!
+        { rollupId: A, currentRoot: G_A, newRoot: S1_A, newEtherBalance: E_A },
+        { rollupId: B, currentRoot: G_B, newRoot: S1_B, newEtherBalance: E_B },  // B advances too!
     ],
     proxyEntryHash      = 0x0,                    // L2Tx host
     destinationRollupId = A,
@@ -469,8 +470,8 @@ including the nested B hop — to roll back after executing.)
 ```
 entries = [{
     rollupUpdates = [
-        { rollupId: A, currentRoot: G_A, newRoot: S1_A, etherDelta: 0 },
-        { rollupId: B, currentRoot: G_B, newRoot: S1_B, etherDelta: 0 },
+        { rollupId: A, currentRoot: G_A, newRoot: S1_A, newEtherBalance: E_A },
+        { rollupId: B, currentRoot: G_B, newRoot: S1_B, newEtherBalance: E_B },
     ],
     proxyEntryHash      = 0x0,                    // L2Tx host
     destinationRollupId = A,
@@ -530,8 +531,8 @@ leaving committed state.
 ```
 entries = [{
     rollupUpdates = [
-        { rollupId: A, currentRoot: G_A, newRoot: S1_A, etherDelta: 0 },
-        { rollupId: B, currentRoot: G_B, newRoot: S1_B, etherDelta: 0 },
+        { rollupId: A, currentRoot: G_A, newRoot: S1_A, newEtherBalance: E_A },
+        { rollupId: B, currentRoot: G_B, newRoot: S1_B, newEtherBalance: E_B },
     ],
     proxyEntryHash      = cch(false, driver_L1, 0, target_A, A, 0, rootData),  // origin entry
     destinationRollupId = A,
@@ -581,8 +582,8 @@ the span back. The minimal `revertNextNCalls` shape: span = 1.)
 ```
 entries = [{
     rollupUpdates = [
-        { rollupId: A, currentRoot: G_A, newRoot: S1_A, etherDelta: 0 },
-        { rollupId: B, currentRoot: G_B, newRoot: S1_B, etherDelta: 0 },
+        { rollupId: A, currentRoot: G_A, newRoot: S1_A, newEtherBalance: E_A },
+        { rollupId: B, currentRoot: G_B, newRoot: S1_B, newEtherBalance: E_B },
     ],
     proxyEntryHash      = 0x0,                    // L2Tx host
     destinationRollupId = A,

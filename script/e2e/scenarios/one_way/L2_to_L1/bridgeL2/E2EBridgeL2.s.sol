@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {e2eRollupId} from "../../../shared/E2EHelpers.sol";
+import {e2eRollupId, closingEtherBalance} from "../../../shared/E2EHelpers.sol";
 
 import {Script, console} from "forge-std/Script.sol";
 import {EEZ} from "../../../../../../src/EEZ.sol";
@@ -31,10 +31,10 @@ import {
 //  L2 (ExecuteL2): BridgeSenderL2.bridge{value: AMOUNT}() → L1_PROXY → the
 //    manager consumes the source entry and burns the ETH (sent to SYSTEM).
 //  L1 (Execute): one immediate zero-hash L2Tx entry — the source proxy pays
-//    BridgeReceiverL1 AMOUNT; etherDelta = -AMOUNT releases the escrow.
+//    BridgeReceiverL1 AMOUNT; newEtherBalance = live balance − AMOUNT releases the escrow.
 //
 //  A release needs PRIOR escrow (ether in the registry + rollup 1's
-//  `etherBalance` credit — `InsufficientRollupBalance` otherwise). Local mode
+//  `etherBalance` credit — `InsufficientEntryBalance` otherwise). Local mode
 //  sets both on the anvil node (see _fundEscrow); network mode fires only the
 //  L2 trigger, so the devnet must already hold escrow — a full sequential run
 //  does (`bridge` deposits the same 0.00001 ether and sorts first).
@@ -109,7 +109,7 @@ abstract contract BridgeL2Actions {
             rollupId: e2eRollupId(),
             currentRoot: keccak256("l2-initial-state"),
             newRoot: keccak256("l2-state-after-bridge-l2"),
-            etherDelta: -int192(int256(BRIDGE_AMOUNT))
+            newEtherBalance: closingEtherBalance(e2eRollupId(), -int256(BRIDGE_AMOUNT))
         });
 
         bytes32 rh = RollingHashBuilder.entryBegin(deltas, bytes32(0));

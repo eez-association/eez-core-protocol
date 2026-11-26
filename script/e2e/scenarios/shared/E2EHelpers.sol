@@ -46,6 +46,22 @@ function e2eRollupId() view returns (uint64) {
     return uint64(id);
 }
 
+/// @notice `newEtherBalance` for an entry: `rid`'s live L1 balance on the `ROLLUPS` registry plus the
+///         entry's net ether flow for that rollup.
+/// @dev Exact when read right before the entry posts (local Execute). Expected tables built
+///      elsewhere (ComputeExpected after execution, or with no working registry at `ROLLUPS` →
+///      opening 0) see another opening; Verify does not compare balances. `ROLLUPS` is
+///      process-wide, so a test harness may see another test's address: a failed read counts
+///      as opening 0 instead of reverting. A negative result is clamped to 0.
+function closingEtherBalance(uint64 rid, int256 netFlow) view returns (uint192) {
+    address registry = CHEATS.envOr("ROLLUPS", address(0));
+    uint256 opening;
+    (bool ok, bytes memory ret) = registry.staticcall(abi.encodeWithSignature("rollups(uint64)", rid));
+    if (ok && ret.length == 96) (,, opening) = abi.decode(ret, (address, bytes32, uint256));
+    int256 closing = int256(opening) + netFlow;
+    return closing < 0 ? 0 : uint192(uint256(closing));
+}
+
 /// @dev Scripts use the runner's validated environment. Test harnesses can override
 /// this accessor without changing Foundry's process-wide environment.
 abstract contract E2ERollupConfig {
