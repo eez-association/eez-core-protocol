@@ -41,7 +41,7 @@
 
 ## Bytecode
 
-EEZ runtime is 22,776 B of the 24,576 B EIP-170 limit (1,800 B headroom); EEZL2 runtime is
+EEZ runtime is 22,778 B of the 24,576 B EIP-170 limit (1,798 B headroom); EEZL2 runtime is
 13,062 B. EEZ creation bytecode is 25,176 B before constructor arguments, below the 49,152 B
 initcode limit. The compiler is tuned for size (`optimizer_runs = 1`, via-IR), so savings need
 config or source changes.

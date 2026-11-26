@@ -196,7 +196,7 @@ abstract contract EEZBase is IEEZ {
     //  Modifiers
     // ──────────────────────────────────────────────
 
-    /// @dev Restricts the isolated self-call boundaries (try/catch rollback scopes) to this contract.
+    /// @dev Only allow the contract itself to call them, meant for "internal" that need "try/catch" pattern.
     modifier onlySelf() {
         if (msg.sender != address(this)) revert NotSelf();
         _;
@@ -257,7 +257,8 @@ abstract contract EEZBase is IEEZ {
         emit CrossChainProxyCreated(proxy, originalAddress, originalRollupId);
     }
 
-    /// @dev Run CREATE2 in the manager's context so the proxy constructor sees the manager as its deployer.
+    /// @notice  Deploys a CrossChainProxy via CREATE2
+    /// @dev Get the proxy bytecode from provider contract, reducing the bytecode on this contract.
     function _deployCrossChainProxy(bytes32 salt) internal returns (address proxy) {
         bytes memory creationCode = PROXY_INIT_CODE_PROVIDER_CONTRACT.getProxyBytecode();
         assembly ("memory-safe") {

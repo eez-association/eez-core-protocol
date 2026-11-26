@@ -202,7 +202,8 @@ contract EEZ is EEZBase, ExpectedL1ToL2CallTransient, VerifiedRollupsTransient {
     ///      why consumption re-checks every `currentRoot` pin.
     error RollupBatchActiveThisBlock(uint64 rollupId);
 
-    /// @notice Error when the proposed rollup contract is address(0) or the registry itself
+    /// @notice Error when the proposed rollup contract is address(0), the registry itself or one of
+    ///         its cross-chain proxies
     error InvalidRollupContract();
 
     /// @notice An outgoing call's value exceeds the active entry's `_entryTotalAvailableEther`.
@@ -345,7 +346,10 @@ contract EEZ is EEZBase, ExpectedL1ToL2CallTransient, VerifiedRollupsTransient {
     /// @param initialRoot Initial root for this rollup
     /// @return rollupId Newly assigned rollup ID
     function registerRollup(address rollupContract, bytes32 initialRoot) external returns (uint64 rollupId) {
-        if (rollupContract == address(0) || rollupContract == address(this)) revert InvalidRollupContract();
+        // Cross-chain proxies are not accepted as rollup contracts.
+        if (
+            rollupContract == address(0) || rollupContract == address(this) || authorizedProxies[rollupContract].isProxy
+        ) revert InvalidRollupContract();
 
         rollupId = ++rollupCounter;
         rollups[rollupId] = RollupConfig({rollupContract: rollupContract, root: initialRoot, etherBalance: 0});

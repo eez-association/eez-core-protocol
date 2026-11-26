@@ -17,7 +17,7 @@ import {
 } from "../src/interfaces/IEEZ.sol";
 import {EEZBase} from "../src/base/EEZBase.sol";
 import {IMetaCrossChainReceiver} from "../src/interfaces/IMetaCrossChainReceiver.sol";
-import {Counter, CounterAndProxy, SafeCounterAndProxy} from "./mocks/CounterContracts.sol";
+import {Counter, CounterAndProxy, SafeCounterAndProxy, RevertingProbe} from "./mocks/CounterContracts.sol";
 import {Vm} from "forge-std/Vm.sol";
 
 /// @notice Simple target contract for testing
@@ -224,6 +224,21 @@ contract EEZTest is Base {
     function test_CreateRollup_RegistryItselfReverts() public {
         vm.expectRevert(EEZ.InvalidRollupContract.selector);
         rollups.registerRollup(address(rollups), bytes32(0));
+    }
+
+    function test_CreateRollup_CrossChainProxyReverts() public {
+        RollupHandle memory r = _makeRollup(bytes32(0));
+        address proxy = rollups.createCrossChainProxy(address(0xBEEF), uint64(r.id));
+        vm.expectRevert(EEZ.InvalidRollupContract.selector);
+        rollups.registerRollup(proxy, bytes32(0));
+    }
+
+    function test_CreateRollup_UndeployedProxyAddressReverts() public {
+        RollupHandle memory r = _makeRollup(bytes32(0));
+        address proxy = rollups.computeCrossChainProxyAddress(address(0xBEEF), uint64(r.id));
+        assertEq(proxy.code.length, 0);
+        vm.expectRevert();
+        rollups.registerRollup(proxy, bytes32(0));
     }
 
     // ──────────────────────────────────────────────
@@ -1457,6 +1472,57 @@ contract EEZTest is Base {
         assertEq(_getRollupState(rid), keccak256("s1"), "outer entry verified the caller revert");
         assertEq(cap.counter(), 0, "outer call must have reverted");
         assertEq(cap.targetCounter(), 0, "inner call must not have executed");
+    }
+
+    /// @notice A nested call inside a reverting probe cannot obtain a saved answer whose checkpoint
+    ///         fails: the probe sees an empty miss, never the saved `returnData`.
+    function test_NestedSuccessLookup_RevertingProbe_WrongCheckpointHidesSavedAnswer() public {
+        bytes memory recorded = _runRevertingProbe(false);
+        assertEq(recorded, abi.encodeWithSelector(RevertingProbe.ProbeResult.selector, true, bytes("")));
+    }
+
+    /// @notice Control: with the correct checkpoint the reverting probe receives the saved answer.
+    function test_NestedSuccessLookup_RevertingProbe_CorrectCheckpointReturnsSavedAnswer() public {
+        bytes memory recorded = _runRevertingProbe(true);
+        assertEq(recorded, abi.encodeWithSelector(RevertingProbe.ProbeResult.selector, true, abi.encode(uint256(42))));
+    }
+
+    function _runRevertingProbe(bool correctCheckpoint) internal returns (bytes memory) {
+        RollupHandle memory r = _makeRollup(bytes32(0));
+        uint64 rid = uint64(r.id);
+
+        address remoteL2 = address(0xC0117E6);
+        RevertingProbe probe = new RevertingProbe(rollups.createCrossChainProxy(remoteL2, rid));
+
+        bytes memory outerCd = abi.encodeCall(RevertingProbe.probe, ());
+        bytes32 innerHash = _ccHash(
+            NOT_STATIC_CALL, address(probe), MAINNET_ROLLUP_ID, remoteL2, rid, 0, abi.encodeCall(Counter.increment, ())
+        );
+
+        RollupUpdate[] memory deltas = _oneDelta(rid, bytes32(0), keccak256("s1"), 0);
+        bytes32 cchTop = _ccHash(NOT_STATIC_CALL, L2_SENDER, rid, address(probe), MAINNET_ROLLUP_ID, 0, outerCd);
+        bytes32 fireHash = _hCallBegin(_hEntryBegin(deltas, bytes32(0)), cchTop);
+
+        ExpectedL1ToL2Call[] memory reentrant = new ExpectedL1ToL2Call[](1);
+        reentrant[0] = ExpectedL1ToL2Call({
+            expectedL1toL2Hash: _expectedL1toL2Hash(innerHash, fireHash),
+            l2ToL1Calls: _emptyCalls(),
+            rollingHash: correctCheckpoint ? _hNestedBegin(fireHash, innerHash) : keccak256("wrong checkpoint"),
+            success: true,
+            returnData: abi.encode(uint256(42))
+        });
+
+        ExecutionEntry[] memory entries = new ExecutionEntry[](1);
+        entries[0] = _shellEntry(rid, deltas);
+        entries[0].l2ToL1Calls = _oneCall(_call(L2_SENDER, rid, address(probe), 0, outerCd));
+        entries[0].expectedL1ToL2Calls = reentrant;
+        // The probe's revert erases its nested folds, so only the outer call's outcome survives.
+        entries[0].rollingHash = _hCallEnd(fireHash, true, "");
+
+        _postBatchAutoTransient(r, entries);
+
+        assertEq(_getRollupState(rid), keccak256("s1"), "entry must commit");
+        return probe.recorded();
     }
 
     /// @notice The reentrant position key (`keccak(crossChainCallHash, _rollingHash)`) gates the match:
