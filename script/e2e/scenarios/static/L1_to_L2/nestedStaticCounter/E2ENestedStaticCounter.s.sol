@@ -181,7 +181,7 @@ abstract contract NestedStaticActions {
         nested[0] = ExpectedOutgoingCrossChainCall({
             expectedOutgoingHash: expectedL1toL2Hash(_staticHash(counterL1, readerL2), rhFire),
             incomingCalls: noL2Calls(),
-            revertedOrStaticRollingHash: bytes32(0), // no static sub-calls (empty array folds 0)
+            rollingHash: bytes32(0), // no static sub-calls (empty array folds 0)
             success: true,
             returnData: abi.encode(uint256(1))
         });

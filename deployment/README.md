@@ -6,13 +6,13 @@ owner for upgrades. Remove `--broadcast` to simulate. Receipts: `broadcast/`.
 
 ## Cross-chain proxy bytecode
 
-`foundry.toml` disables the source metadata hash for `CrossChainProxy` and contracts
-that import it, including EEZ and EEZL2. The compiler-version tag remains. This keeps
-comment-only and metadata-only interface edits from changing the proxy's CREATE2
-address; compiler, configuration and executable-code changes can still change it.
-Removing the existing metadata hash changes the current init-code hash and predicted
-addresses once. Rebuild managers and address-prediction tooling together; this does
-not change already deployed contracts.
+Each EEZ and EEZL2 implementation deploys its own `CrossChainProxyBytecode` provider.
+The manager executes CREATE2 and remains the deployer and authorized caller through upgrades.
+The provider address and init-code hash are immutable and require no deployment arguments or storage slots.
+
+The provider pins the `v0.1.0-rc.3` init code, including metadata, independently of local builds.
+Switching from the source build changes the hash and predicted addresses. Upgrade scripts reject
+a hash mismatch. Use the manager’s `PROXY_INIT_CODE_HASH` for address prediction.
 
 ## Full deployment
 
@@ -64,7 +64,7 @@ forge script deployment/Deploy.s.sol:RegisterRollup \
 
 For multiple proof systems, use parallel arrays: `"[$PS1,$PS2]"`, `"[$VK1,$VK2]"`.
 `RollupDeployment.sol` is a Solidity helper for tests/devnets, not a CLI script.
-[DeployBridge.s.sol](../script/DeployBridge.s.sol) now CREATE2-deploys the implementation
+[DeployBridge.s.sol](../script/DeployBridge.s.sol) CREATE2-deploys the implementation
 and transparent proxy, setting its bridge admin atomically during construction.
 `ConfigureBridge` then sets EEZ, counterpart and rollup ID once, as that admin.
 

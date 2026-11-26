@@ -294,7 +294,7 @@ contract GasBreakdown is GasFixture {
             expected[i] = ExpectedL1ToL2Call({
                 expectedL1toL2Hash: _expectedL1toL2Hash(nestedHash, h),
                 l2ToL1Calls: _emptyCalls(),
-                revertedOrStaticRollingHash: bytes32(0),
+                rollingHash: _hNestedBegin(h, nestedHash),
                 success: true,
                 returnData: abi.encode(uint256(1))
             });

@@ -176,6 +176,22 @@ contract RollupTest is Test {
         rollup.checkProofSystemsAndGetVkeys(q);
     }
 
+    function test_checkProofSystemsDuplicateCannotMeetThreshold() public {
+        rollup.setThreshold(2);
+        address[] memory q = new address[](2);
+        q[0] = ps1;
+        q[1] = ps1;
+        vm.expectRevert(abi.encodeWithSelector(Rollup.ProofSystemNotAllowed.selector, ps1));
+        rollup.checkProofSystemsAndGetVkeys(q);
+    }
+
+    function test_checkProofSystemsRejectsZeroEvenWithConfiguredKey() public {
+        rollup.addProofSystem(address(0), VK2);
+        address[] memory q = new address[](1);
+        vm.expectRevert(abi.encodeWithSelector(Rollup.ProofSystemNotAllowed.selector, address(0)));
+        rollup.checkProofSystemsAndGetVkeys(q);
+    }
+
     function test_checkProofSystemsUnknownReverts() public {
         address[] memory q = new address[](1);
         q[0] = ps3; // never added
@@ -196,7 +212,10 @@ contract RollupTest is Test {
     // ── rollupContractRegistered ────────────────────────────────
 
     function test_registerNonRegistryReverts() public {
-        vm.prank(alice);
+        vm.prank(address(uint160(address(this)) - 1));
+        vm.expectRevert(Rollup.NotEEZRegistry.selector);
+        rollup.rollupContractRegistered(1, address(this));
+        vm.prank(address(uint160(address(this)) + 1));
         vm.expectRevert(Rollup.NotEEZRegistry.selector);
         rollup.rollupContractRegistered(1, address(this));
     }
@@ -245,6 +264,8 @@ contract RollupTest is Test {
     }
 
     function test_removeProofSystemSuccess() public {
+        vm.expectEmit(true, false, false, true, address(rollup));
+        emit Rollup.ProofSystemRemoved(ps1);
         rollup.removeProofSystem(ps1);
         assertEq(rollup.verificationKey(ps1), bytes32(0));
     }
@@ -260,6 +281,8 @@ contract RollupTest is Test {
     }
 
     function test_updateVerificationKeySuccess() public {
+        vm.expectEmit(true, false, false, true, address(rollup));
+        emit Rollup.VerificationKeyUpdated(ps1, VK2);
         rollup.updateVerificationKey(ps1, VK2);
         assertEq(rollup.verificationKey(ps1), VK2);
     }
@@ -271,13 +294,23 @@ contract RollupTest is Test {
 
     function test_setRootEscapeHatch() public {
         rollup.rollupContractRegistered(1, address(this));
+        vm.expectEmit(false, false, false, true, address(rollup));
+        emit Rollup.RootEscape(bytes32(uint256(0xDEAD)));
         rollup.setRoot(bytes32(uint256(0xDEAD)));
         assertEq(lastRoot, bytes32(uint256(0xDEAD)));
     }
 
     function test_ownerOpsOnlyOwner() public {
-        vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, alice));
+        bytes memory expected = abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, alice);
+        vm.startPrank(alice);
+        vm.expectRevert(expected);
         rollup.setThreshold(9);
+        vm.expectRevert(expected);
+        rollup.addProofSystem(ps2, VK2);
+        vm.expectRevert(expected);
+        rollup.removeProofSystem(ps1);
+        vm.expectRevert(expected);
+        rollup.updateVerificationKey(ps1, VK2);
+        vm.stopPrank();
     }
 }

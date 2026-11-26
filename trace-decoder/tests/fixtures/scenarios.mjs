@@ -44,7 +44,7 @@ export function scenario({direction='L1',repeat=1,deep=false,isStatic=false,reve
     localCallbacks=[delivery('L1',callbackProxy,callback,backData,[outgoing('L1',callback,innerProxy,innerData,innerKey,0)])];
     remoteChildren=[outgoing('L2',target,backProxy,backData,backKey,0,[delivery('L2',innerSourceProxy,inner,innerData)])];
     l1Callbacks=[row(target,callback,backData,1)];
-    nestedL2=[{expectedOutgoingHash:ZERO,incomingCalls:[row(callback,inner,innerData)],revertedOrStaticRollingHash:ZERO,success:true,returnData:result}];
+    nestedL2=[{expectedOutgoingHash:ZERO,incomingCalls:[row(callback,inner,innerData)],rollingHash:ZERO,success:true,returnData:result}];
   }
   const trigger=hash(`trigger-${direction}`),posting=hash('posting'),deliveries=[];
   const entriesL1=Array.from({length:repeat},()=>l1Entry(direction==='L1'?key:ZERO,direction==='L1'?l1Callbacks:[row(source,target,data,1,{isStatic})]));

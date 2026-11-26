@@ -165,14 +165,23 @@ contract BlockNumberBindingTest is Base {
 
     function test_OlderThan256Blocks_Reverts() public {
         vm.roll(1000); // blockhash window is [744, 999]
-        ProofSystemBatchPerVerificationEntries memory batch = _batchWithBlockNumber(700);
-        vm.expectRevert(abi.encodeWithSelector(Rollup.BlockHashUnavailable.selector, uint64(700)));
+        ProofSystemBatchPerVerificationEntries memory batch = _batchWithBlockNumber(743);
+        vm.expectRevert(abi.encodeWithSelector(Rollup.BlockHashUnavailable.selector, uint64(743)));
         rollups.postAndVerifyBatch(batch);
     }
 
     // ──────────────────────────────────────────────
     //  publicInputsHash binding
     // ──────────────────────────────────────────────
+
+    function test_OldestAvailableBlockAndNeighborBindExactHash() public {
+        vm.roll(1000);
+        for (uint64 number = 744; number <= 745; ++number) {
+            bytes32 hash = keccak256(abi.encode(number));
+            vm.setBlockhash(number, hash);
+            assertEq(r.manager.getCustomData(bytes32(uint256(number))), abi.encode(uint256(0), hash));
+        }
+    }
 
     function test_ZeroBlockNumber_BindsNoContext() public {
         ProofSystemBatchPerVerificationEntries memory batch = _batchWithBlockNumber(0);

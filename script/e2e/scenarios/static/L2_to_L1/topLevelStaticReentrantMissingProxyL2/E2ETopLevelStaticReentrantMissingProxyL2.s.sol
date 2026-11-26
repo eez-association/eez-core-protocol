@@ -142,7 +142,7 @@ abstract contract TopLevelStaticReentrantCounterL2Actions {
         nested[0] = ExpectedL1ToL2Call({
             expectedL1toL2Hash: expectedL1toL2Hash(callbackKey, rh),
             l2ToL1Calls: noCalls(),
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: bytes32(0),
             success: true,
             returnData: abi.encode(uint256(1))
         });

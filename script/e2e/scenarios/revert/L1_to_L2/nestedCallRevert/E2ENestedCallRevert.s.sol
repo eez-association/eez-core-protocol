@@ -200,7 +200,7 @@ abstract contract NestedCallRevertActions {
         nested[0] = ExpectedOutgoingCrossChainCall({
             expectedOutgoingHash: expectedL1toL2Hash(ccInner, rhFire),
             incomingCalls: noL2Calls(),
-            revertedOrStaticRollingHash: revertedSubHash,
+            rollingHash: revertedSubHash,
             success: false,
             returnData: _revertData()
         });

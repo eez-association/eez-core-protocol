@@ -74,7 +74,7 @@ contract GasCost is GasFixture {
         expected[0] = ExpectedL1ToL2Call({
             expectedL1toL2Hash: _expectedL1toL2Hash(_nestedCch(_reentrantCall()), bytes32(0)),
             l2ToL1Calls: new L2ToL1Call[](0),
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: bytes32(0),
             success: true,
             returnData: abi.encode(uint256(1))
         });
@@ -208,7 +208,7 @@ contract GasCost is GasFixture {
         exp[0] = ExpectedL1ToL2Call({
             expectedL1toL2Hash: keccak256("x"),
             l2ToL1Calls: new L2ToL1Call[](0),
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: bytes32(0),
             success: true,
             returnData: abi.encode(uint256(1))
         });
@@ -826,7 +826,7 @@ contract GasCost is GasFixture {
         exp[0] = ExpectedL1ToL2Call({
             expectedL1toL2Hash: _expectedL1toL2Hash(nestedHash, fireHash),
             l2ToL1Calls: new L2ToL1Call[](0),
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: _hNestedBegin(fireHash, nestedHash),
             success: true,
             returnData: abi.encode(uint256(1))
         });

@@ -32,7 +32,7 @@ import {TableStitcher} from "./TableStitcher.sol";
 //  (tx boundaries, static trees/outcomes, rollback regions, chain ops and gas
 //  observations — see TableStitcher). Because
 //  `dataToTables` emits the sidecar alongside the tables, its output feeds
-//  `dataFromTables` directly and round-trips to the exact input bytes.
+//  `dataFromTables` directly and reconstructs canonical input byte-for-byte. Accepted noncanonical encodings may normalize.
 //
 //  callGas: tables are derived with a zero callGas oracle — correct for every
 //  current deployment (`useGasLeft = false`, all keys fold 0). Under a future

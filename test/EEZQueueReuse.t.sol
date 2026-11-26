@@ -16,6 +16,14 @@ import {
 contract EEZQueueStorageHarness is EEZ {
     constructor() EEZ(address(0xCAFE)) {}
 
+    function entryContext() external view returns (bool, uint64, uint256) {
+        return (_insideExecution(), _currentEntryRollupId, _currentEntryIndex);
+    }
+
+    function decodeContext(bytes memory payload) external pure returns (bytes32, uint256) {
+        return _decodeContextResult(payload);
+    }
+
     function storedEntryHash(uint64 rid, uint256 index) external view returns (bytes32) {
         return keccak256(abi.encode(verificationByRollup[rid].entryQueue[index]));
     }
@@ -47,6 +55,8 @@ contract EEZQueueReuseTest is Base {
     uint64 internal hookRollupId;
     uint256 internal hookLength;
     bool internal revertHook;
+    bool internal consumeSecond;
+    uint64 internal otherDestination;
 
     function setUp() public {
         setUpBase();
@@ -120,6 +130,19 @@ contract EEZQueueReuseTest is Base {
         assertEq(staticLength, hookLength);
         assertEq(cursor, 1);
 
+        if (consumeSecond) {
+            _assertCall(hookProxy, 1, true, true, abi.encode(uint256(1)));
+            _assertCall(hookProxy, 1, false, true, abi.encode(uint256(1)));
+            _assertCall(hookProxy, 1, false, false, abi.encodeWithSelector(EEZBase.ExecutionNotFound.selector));
+        }
+        if (otherDestination != 0) {
+            vm.expectRevert(EEZBase.ExecutionNotFound.selector);
+            rollups.executeL2Txs(hookRollupId);
+            vm.expectEmit(true, false, false, true, address(rollups));
+            emit EEZ.L2TxExecuted(otherDestination);
+            assertEq(rollups.executeL2Txs(otherDestination), bytes(""));
+        }
+
         // Even a fully consumed transient queue must keep the batch reentry guard active.
         (bool reentered, bytes memory reason) = address(rollups)
             .call(
@@ -181,6 +204,56 @@ contract EEZQueueReuseTest is Base {
         _assertTransientCleared(2);
         assertEq(rollups.queueLength(hookRollupId), 0);
         assertEq(harness.staticQueueLength(hookRollupId), 0);
+    }
+
+    function test_MetaHookResolvesTwoStaticRowsAndConsumesEachMutableRowOnce() public {
+        RollupHandle memory r = _makeRollup(bytes32(0));
+        hookRollupId = uint64(r.id);
+        hookProxy = rollups.createCrossChainProxy(L2_REMOTE, hookRollupId);
+        hookLength = 2;
+        consumeSecond = true;
+        ExecutionEntry[] memory entries = new ExecutionEntry[](2);
+        StaticExecutionEntry[] memory statics = new StaticExecutionEntry[](2);
+        for (uint256 i; i < 2; ++i) {
+            entries[i] = _queuedEntry(hookRollupId, i, abi.encode(i));
+            statics[i] = _queuedStaticEntry(hookRollupId, i, abi.encode(i));
+        }
+        _postBatchOne(r, entries, statics, 2, 2);
+    }
+
+    function test_MetaHookZeroHashLookupRequiresDestination() public {
+        RollupHandle memory a = _makeRollup(bytes32(0));
+        RollupHandle memory b = _makeRollup(bytes32(0));
+        hookRollupId = uint64(a.id);
+        otherDestination = uint64(b.id);
+        hookProxy = rollups.createCrossChainProxy(L2_REMOTE, hookRollupId);
+        hookLength = 2;
+        ExecutionEntry[] memory entries = new ExecutionEntry[](2);
+        entries[0] = _queuedEntry(hookRollupId, 0, abi.encode(uint256(0)));
+        entries[1] = _immediateEntry(b.id, bytes32(0), keccak256("b"));
+        StaticExecutionEntry[] memory statics = new StaticExecutionEntry[](2);
+        statics[0] = _queuedStaticEntry(hookRollupId, 0, abi.encode(uint256(0)));
+        statics[1] = _queuedStaticEntry(otherDestination, 1, abi.encode(uint256(1)));
+        rollups.postAndVerifyBatch(_twoRollupBatch(a.id, b.id, entries, statics, 2, 2));
+        assertEq(_getRollupState(b.id), keccak256("b"));
+        assertEq(_getRollupState(a.id), bytes32(0));
+    }
+
+    // Decoder-only boundary: the normal span encoder always supplies both words.
+    function testFuzz_ContextPayloadLength(uint8 shortLength, bytes32 hash, uint256 cursor) public {
+        bytes memory full = abi.encodeWithSelector(EEZBase.ContextResult.selector, hash, cursor);
+        bytes memory short = new bytes(bound(shortLength, 4, 67));
+        for (uint256 i; i < short.length; ++i) {
+            short[i] = full[i];
+        }
+        vm.expectRevert(abi.encodeWithSelector(EEZBase.UnexpectedContextRevert.selector, short));
+        harness.decodeContext(short);
+        (bytes32 actualHash, uint256 actualCursor) = harness.decodeContext(full);
+        assertEq(actualHash, hash);
+        assertEq(actualCursor, cursor);
+        (actualHash, actualCursor) = harness.decodeContext(bytes.concat(full, hex"abcd"));
+        assertEq(actualHash, hash);
+        assertEq(actualCursor, cursor);
     }
 
     function test_RevertingHookRollsBackMappingsAndCounters() public {
@@ -275,6 +348,10 @@ contract EEZQueueReuseTest is Base {
         _assertCall(proxy, 2, true, false, notFound);
         _assertCall(proxy, 12, false, true, abi.encode(uint256(12)));
         assertEq(rollups.entryQueueIndex(rid), 3);
+        (bool executing, uint64 currentRollup, uint256 currentIndex) = harness.entryContext();
+        assertFalse(executing);
+        assertEq(currentRollup, 0);
+        assertEq(currentIndex, 0);
         _assertCall(proxy, 12, true, true, abi.encode(uint256(12)));
     }
 
@@ -319,7 +396,7 @@ contract EEZQueueReuseTest is Base {
         entries[0].expectedL1ToL2Calls[0] = ExpectedL1ToL2Call({
             expectedL1toL2Hash: keccak256("old nested call"),
             l2ToL1Calls: entries[0].l2ToL1Calls,
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: bytes32(0),
             success: true,
             returnData: longData
         });

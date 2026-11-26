@@ -31,6 +31,11 @@ contract ViewTargetL2 {
 /// @notice Performs a cross-chain STATICCALL through a proxy from inside an entry's call,
 ///         exercising the nested `staticCrossChainCall` path + the proxy's static-context detection.
 contract StaticReaderL2 is StaticRetryReader {
+    function observe(address proxy, bytes calldata data, bool readOnly) external returns (bool, bytes memory) {
+        if (readOnly) return proxy.staticcall(data);
+        return proxy.call(data);
+    }
+
     function readUint(address proxy, bytes calldata data) external view returns (uint256) {
         (bool ok, bytes memory ret) = proxy.staticcall(data);
         require(ok, "static read failed");
@@ -95,6 +100,8 @@ contract EEZL2CoverageTest is BaseL2 {
         entry.rollingHash = _rhSingle(crossChainCallHash, callHash, true, "");
         _loadSingle(entry);
 
+        vm.expectEmit(true, true, false, true, address(manager));
+        emit EEZL2.CrossChainCallExecuted(crossChainCallHash, proxy, address(this), callData, sentValue, callGas);
         (bool success,) = proxy.call{value: sentValue, gas: CALL_GAS}(callData);
         assertTrue(success);
         assertEq(SYSTEM_ADDRESS.balance, sysBefore + sentValue, "value must be forwarded to SYSTEM_ADDRESS");
@@ -243,7 +250,7 @@ contract EEZL2CoverageTest is BaseL2 {
         CrossChainCall[] memory calls = new CrossChainCall[](1);
         calls[0] = _cc(address(cap), 0, outerCd, address(this), REMOTE_ROLLUP_ID);
 
-        // The reentrant frame's sub-array (run by `_resolveNestedReentrant`).
+        // The reentrant frame's sub-array (run by `_attemptNestedCall`).
         CrossChainCall[] memory frameCalls = new CrossChainCall[](1);
         frameCalls[0] = _cc(counterL1, 0, innerCd, address(cap), MAINNET);
 
@@ -255,6 +262,7 @@ contract EEZL2CoverageTest is BaseL2 {
         h = _hNestedBegin(h, innerHash);
         h = _hCallBegin(h, subHash);
         h = _hCallEnd(h, true, "");
+        bytes32 checkpoint = h;
         h = _hNestedEnd(h);
         h = _hCallEnd(h, true, "");
 
@@ -262,7 +270,7 @@ contract EEZL2CoverageTest is BaseL2 {
         outgoing[0] = ExpectedOutgoingCrossChainCall({
             expectedOutgoingHash: _expectedOutgoingHash(innerHash, rhAtFire),
             incomingCalls: frameCalls,
-            revertedOrStaticRollingHash: bytes32(0), // unused on the success path
+            rollingHash: checkpoint,
             success: true,
             returnData: outgoingRet
         });
@@ -274,12 +282,20 @@ contract EEZL2CoverageTest is BaseL2 {
         entry.success = true;
         entry.returnData = "";
         entry.rollingHash = h;
-        _loadSingle(entry);
-
-        (bool ok,) = outerProxy.call{gas: OUTER_CALL_GAS}(outerCd);
-        assertTrue(ok, "outer reentrant call must succeed");
-        assertEq(cap.counter(), 1);
-        assertEq(cap.targetCounter(), 1, "reentrant frame returned the pre-computed outgoing returnData");
+        ExecutionEntry[] memory entries = new ExecutionEntry[](2);
+        entries[0] = entry;
+        entries[1] = abi.decode(abi.encode(entry), (ExecutionEntry));
+        entries[1].expectedOutgoingCalls[0].returnData = abi.encode(uint256(2));
+        _loadEntries(entries, new StaticExecutionEntryL2[](0));
+        for (uint256 i; i < entries.length; ++i) {
+            vm.expectEmit(true, false, false, true, address(manager));
+            emit EEZL2.EntryExecuted(i, h, 1, 1);
+            (bool ok,) = outerProxy.call{gas: OUTER_CALL_GAS}(outerCd);
+            assertTrue(ok);
+            assertEq(cap.counter(), i + 1);
+            assertEq(cap.targetCounter(), i + 1, "each entry must use its own row zero");
+            assertEq(manager.entryIndex(), i + 1);
+        }
     }
 
     // ──────────────────────────────────────────────
@@ -558,7 +574,7 @@ contract EEZL2CoverageTest is BaseL2 {
         outgoing[0] = ExpectedOutgoingCrossChainCall({
             expectedOutgoingHash: _expectedOutgoingHash(innerHash, rhAtRead),
             incomingCalls: new CrossChainCall[](0), // no sub-calls; the read returns the pre-computed payload
-            revertedOrStaticRollingHash: bytes32(0), // untagged static hash of an empty sub-array
+            rollingHash: bytes32(0), // untagged static hash of an empty sub-array
             success: true,
             returnData: payload
         });
@@ -572,7 +588,7 @@ contract EEZL2CoverageTest is BaseL2 {
                 uint256 rate = i == 1 ? 2 : 1;
                 outgoing[i].expectedOutgoingHash = outgoing[0].expectedOutgoingHash;
                 outgoing[i].incomingCalls = callbacks;
-                outgoing[i].revertedOrStaticRollingHash = _hStatic(bytes32(0), true, abi.encode(rate));
+                outgoing[i].rollingHash = _hStatic(bytes32(0), true, abi.encode(rate));
                 outgoing[i].success = !(failAtOne && i == 0);
                 outgoing[i].returnData = abi.encode(rate);
             }
@@ -597,8 +613,94 @@ contract EEZL2CoverageTest is BaseL2 {
         assertTrue(ok, "entry with nested static read must commit");
     }
 
-    /// Nested staticCrossChainCall with no matching outgoing entry reverts EntryNotFound,
-    /// surfacing as the outer call failing.
+    /// A reverted (success = false) nested row is delivered only when its checkpoint matches:
+    /// a wrong checkpoint is skipped and the miss folds CALL_NOT_FOUND; the right one delivers its revert.
+    function test_RevertedNestedRowMustMatchItsCheckpoint() public {
+        StaticReaderL2 reader = new StaticReaderL2();
+        address innerTarget = address(0xC011);
+        address innerProxy = manager.createCrossChainProxy(innerTarget, MAINNET);
+        bytes memory query = hex"12345678";
+        bytes memory cd = abi.encodeCall(reader.observe, (innerProxy, query, false));
+        address proxy = manager.createCrossChainProxy(address(reader), REMOTE_ROLLUP_ID);
+        bytes32 key = _outgoingCallHash(address(this), address(reader), REMOTE_ROLLUP_ID, 0, 0, cd);
+        CrossChainCall memory call = _cc(address(reader), 0, cd, address(this), REMOTE_ROLLUP_ID);
+        bytes32 atFire = _hCallBegin(_hEntryBeginL2(key), _incomingCallHash(call));
+        bytes32 inner = _outgoingCallHash(address(reader), innerTarget, MAINNET, 0, 0, query);
+        ExecutionEntry memory entry = _buildSimpleEntry(key, call, "", bytes32(0));
+        entry.expectedOutgoingCalls = new ExpectedOutgoingCrossChainCall[](1);
+        entry.expectedOutgoingCalls[0].expectedOutgoingHash = _expectedOutgoingHash(inner, atFire);
+        entry.expectedOutgoingCalls[0].success = false;
+        entry.expectedOutgoingCalls[0].returnData = hex"abcd";
+        // A bad candidate is skipped. Exhaustion returns empty bytes and folds one miss.
+        entry.expectedOutgoingCalls[0].rollingHash = keccak256("wrong checkpoint");
+        entry.rollingHash = _hCallEnd(_hCallNotFound(atFire, inner), true, abi.encode(true, bytes("")));
+        _loadSingle(entry);
+        (bool ok,) = proxy.call(cd);
+        assertTrue(ok);
+        // The valid candidate's cached revert rolls back its own folds and is caught by observe().
+        entry.expectedOutgoingCalls[0].rollingHash = _hNestedBegin(atFire, inner);
+        entry.rollingHash = _hCallEnd(atFire, true, abi.encode(false, bytes(hex"abcd")));
+        _loadSingle(entry);
+        (ok,) = proxy.call(cd);
+        assertTrue(ok);
+    }
+
+    /// A row consumed inside a `revertNextNCalls` span stays consumed (ContextResult carries the cursor),
+    /// so a later nested static read with the same key resolves to the row after it.
+    function test_StaticScanResumesAfterRowConsumedInsideRollbackSpan() public {
+        StaticReaderL2 reader = new StaticReaderL2();
+        address innerTarget = address(0xC011);
+        address innerProxy = manager.createCrossChainProxy(innerTarget, MAINNET);
+        address proxy = manager.createCrossChainProxy(address(reader), REMOTE_ROLLUP_ID);
+        bytes memory query = hex"12345678";
+        bytes memory trigger = hex"aabb";
+        bytes32 key = _outgoingCallHash(address(this), address(reader), REMOTE_ROLLUP_ID, 0, 0, trigger);
+        CrossChainCall[] memory calls = new CrossChainCall[](2);
+        calls[0] = _cc(
+            address(reader),
+            0,
+            abi.encodeCall(reader.observe, (innerProxy, query, false)),
+            address(this),
+            REMOTE_ROLLUP_ID
+        );
+        calls[1] = _cc(
+            address(reader),
+            0,
+            abi.encodeCall(reader.observe, (innerProxy, query, true)),
+            address(this),
+            REMOTE_ROLLUP_ID
+        );
+        calls[0].revertNextNCalls = 1;
+        ExpectedOutgoingCrossChainCall[] memory rows = new ExpectedOutgoingCrossChainCall[](3);
+        bytes32 atFire = _hCallBegin(_hEntryBeginL2(key), _incomingCallHash(calls[0]));
+        bytes32 outgoing = _outgoingCallHash(address(reader), innerTarget, MAINNET, 0, 0, query);
+        rows[1].expectedOutgoingHash = _expectedOutgoingHash(outgoing, atFire);
+        rows[1].success = true;
+        rows[1].rollingHash = _hNestedBegin(atFire, outgoing);
+        bytes32 h = _hCallEnd(_hNestedEnd(rows[1].rollingHash), true, abi.encode(true, bytes("")));
+        h = _hCallBegin(h, _incomingCallHash(calls[1]));
+        bytes32 readKey =
+            _expectedOutgoingHash(_ccHash(true, address(reader), TEST_ROLLUP_ID, innerTarget, MAINNET, 0, query), h);
+        rows[0].expectedOutgoingHash = readKey;
+        rows[0].success = true;
+        rows[0].returnData = hex"01";
+        rows[2].expectedOutgoingHash = readKey;
+        rows[2].success = true;
+        rows[2].returnData = hex"02";
+        ExecutionEntry memory entry = _buildNoCalls(key, "");
+        entry.incomingCalls = calls;
+        entry.expectedOutgoingCalls = rows;
+        entry.rollingHash = _hCallEnd(h, true, abi.encode(true, bytes(hex"02")));
+        _loadSingle(entry);
+        vm.expectEmit(true, false, false, true, address(manager));
+        emit EEZL2.EntryExecuted(0, entry.rollingHash, 2, 2);
+        (bool ok,) = proxy.call(trigger);
+        assertTrue(ok);
+        assertEq(manager.entryIndex(), 1);
+    }
+
+    /// A nested static read with no matching outgoing row reverts EntryNotFound inside the call; it never
+    /// falls back to the pool (whose rows would answer a top-level read), and the miss is folded via CALL_END.
     function test_StaticLookup_NestedNoMatch() public {
         StaticReaderL2 reader = new StaticReaderL2();
         address innerRemote = address(0xC0FFEE);
@@ -606,7 +708,7 @@ contract EEZL2CoverageTest is BaseL2 {
         bytes memory innerData = abi.encodeWithSignature("getValue()");
 
         // Outer call performs the static read but NO expectedOutgoing entry is provided → revert inside.
-        bytes memory outerData = abi.encodeCall(StaticReaderL2.readUint, (innerProxy, innerData));
+        bytes memory outerData = abi.encodeCall(reader.observe, (innerProxy, innerData, true));
         address outerProxy = manager.createCrossChainProxy(address(reader), REMOTE_ROLLUP_ID);
         uint64 callGas = _probeOutgoing(address(0xD00D), outerProxy, 0, outerData);
         bytes32 outerHash = _outgoingCallHash(address(0xD00D), address(reader), REMOTE_ROLLUP_ID, 0, callGas, outerData);
@@ -622,15 +724,28 @@ contract EEZL2CoverageTest is BaseL2 {
         entry.expectedOutgoingCalls = new ExpectedOutgoingCrossChainCall[](0);
         entry.success = true;
         entry.returnData = "";
-        // The outer call's static read reverts (EntryNotFound), so reader's require fails →
-        // the outer call returns (false, ...). We set an incomplete rolling hash (seed + CALL_BEGIN
-        // only) so the entry fails its rolling-hash check and the whole call reverts.
-        entry.rollingHash = _hCallBegin(_hEntryBeginL2(outerHash), outerCallHash);
-        _loadSingle(entry);
+        bytes32 innerKey = _ccHash(true, address(reader), TEST_ROLLUP_ID, innerRemote, MAINNET, 0, innerData);
+        bytes memory miss = abi.encodeWithSelector(EEZL2.EntryNotFound.selector, innerKey, uint64(0));
+        entry.rollingHash = _rhSingle(outerHash, outerCallHash, true, abi.encode(false, miss));
+        ExecutionEntry[] memory entries = new ExecutionEntry[](1);
+        entries[0] = entry;
+        StaticExecutionEntryL2[] memory statics = new StaticExecutionEntryL2[](2);
+        for (uint256 i; i < 2; ++i) {
+            statics[i].expectedEntryIndex = i;
+            statics[i].proxyEntryHash = innerKey;
+            statics[i].success = true;
+            statics[i].returnData = hex"abcd";
+        }
+        _loadEntries(entries, statics);
+        vm.prank(address(reader));
+        (bool found, bytes memory answer) = innerProxy.staticcall(innerData);
+        assertTrue(found);
+        assertEq(answer, hex"abcd");
 
         vm.prank(address(0xD00D));
         (bool ok,) = outerProxy.call{gas: CALL_GAS}(outerData);
-        assertFalse(ok, "nested static read with no lookup match must surface as failure");
+        assertTrue(ok, "nested lookup must return the exact entry-scoped miss");
+        assertEq(manager.entryIndex(), 1);
     }
 
     // ──────────────────────────────────────────────
@@ -751,11 +866,7 @@ contract EEZL2CoverageTest is BaseL2 {
 
         (bool ok, bytes memory ret) = proxy.call{gas: CALL_GAS}(cd);
         assertFalse(ok);
-        bytes4 sel;
-        assembly {
-            sel := mload(add(ret, 32))
-        }
-        assertEq(sel, EEZBase.StaticCallWithValue.selector);
+        assertEq(ret, abi.encodeWithSelector(EEZBase.StaticCallWithValue.selector));
     }
 
     // ──────────────────────────────────────────────
@@ -791,11 +902,7 @@ contract EEZL2CoverageTest is BaseL2 {
 
         (bool ok, bytes memory ret) = proxy.call{gas: CALL_GAS}(cd);
         assertFalse(ok);
-        bytes4 sel;
-        assembly {
-            sel := mload(add(ret, 32))
-        }
-        assertEq(sel, EEZL2.RevertSpanOutOfBounds.selector);
+        assertEq(ret, abi.encodeWithSelector(EEZL2.RevertSpanOutOfBounds.selector, uint256(0), uint256(2), uint256(1)));
     }
 }
 

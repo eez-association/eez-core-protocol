@@ -6,7 +6,7 @@ import {EEZ} from "../src/EEZ.sol";
 import {EEZL2} from "../src/L2/EEZL2.sol";
 import {EEZBase} from "../src/base/EEZBase.sol";
 import {EEZProxy} from "../src/proxy/EEZProxy.sol";
-import {IEEZ, L2ToL1Call, ExpectedL1ToL2Call} from "../src/interfaces/IEEZ.sol";
+import {IEEZ, L2ToL1Call} from "../src/interfaces/IEEZ.sol";
 import {CrossChainCall, ExpectedOutgoingCrossChainCall} from "../src/interfaces/IEEZL2.sol";
 
 // L2ToL1Call and CrossChainCall have identical ABI layouts. Encoded calls let the
@@ -30,17 +30,12 @@ contract L1DestinationHarness is EEZ {
         return _rollingHash;
     }
 
-    function runNested(bytes calldata encodedCalls, bool success) external {
-        ExpectedL1ToL2Call memory row;
-        row.l2ToL1Calls = abi.decode(encodedCalls, (L2ToL1Call[]));
-        row.success = success;
-        _resolveNestedReentrant(row, bytes32(uint256(1)));
+    function runNested(bytes calldata encodedCalls, bool) external {
+        this._attemptNestedCall(0, bytes32(uint256(1)), abi.decode(encodedCalls, (L2ToL1Call[])), bytes32(0));
     }
 }
 
 contract L2DestinationHarness is EEZL2 {
-    ExpectedOutgoingCrossChainCall private _row;
-
     constructor() EEZL2(1, address(0xBEEF), false, address(0xCAFE)) {}
 
     function run(bytes calldata encodedCalls, bool staticEntry) external returns (bytes32) {
@@ -51,9 +46,10 @@ contract L2DestinationHarness is EEZL2 {
     }
 
     function runNested(bytes calldata encodedCalls, bool success) external {
-        _row.incomingCalls = abi.decode(encodedCalls, (CrossChainCall[]));
-        _row.success = success;
-        _resolveNestedReentrant(_row, bytes32(uint256(1)));
+        ExpectedOutgoingCrossChainCall storage row = entries[0].expectedOutgoingCalls.push();
+        row.incomingCalls = abi.decode(encodedCalls, (CrossChainCall[]));
+        row.success = success;
+        this._attemptNestedCall(entries[0].expectedOutgoingCalls.length - 1, bytes32(uint256(1)));
     }
 }
 

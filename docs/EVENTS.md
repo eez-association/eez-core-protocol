@@ -74,7 +74,7 @@ CrossChainCall = (uint16 revertNextNCalls, bool isStatic, uint64 gas,
   address sourceAddress, uint64 sourceRollupId, address targetAddress,
   uint256 value, bytes data)
 ExpectedOutgoingCrossChainCall = (bytes32 expectedOutgoingHash,
-  CrossChainCall[] incomingCalls, bytes32 revertedOrStaticRollingHash,
+  CrossChainCall[] incomingCalls, bytes32 rollingHash,
   bool success, bytes returnData)
 ExecutionEntry = (bytes32 proxyEntryHash, CrossChainCall[] incomingCalls,
   ExpectedOutgoingCrossChainCall[] expectedOutgoingCalls,

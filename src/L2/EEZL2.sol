@@ -133,8 +133,9 @@ contract EEZL2 is EEZBase {
         uint256 indexed entryIndex, bytes32 rollingHash, uint256 callsProcessed, uint256 outgoingCallsConsumed
     );
 
-    /// @notice Emitted after a `revertNextNCalls` span: `nCalls` calls ran via `executeInContextAndRevert`
-    ///         (each succeeding or failing on its own), then their state effects were rolled back.
+    /// @notice Emitted after `executeInContextAndRevert` rolls back a `revertNextNCalls` span.
+    /// @dev `nCalls` is the requested span length (a gas-preflight stop can end dispatch earlier);
+    ///      `startCallNumber` indexes the enclosing call array.
     event CallsReverted(uint256 indexed entryIndex, uint256 startCallNumber, uint256 nCalls);
 
     // ──────────────────────────────────────────────
@@ -214,6 +215,8 @@ contract EEZL2 is EEZBase {
     ///      Payable: msg.value adds pooled system funding. Table replacement retains unused ETH;
     ///      no per-table ledger or per-load conservation check exists. The node/circuit must
     ///      reconcile inventory across partial consumption, replacement and reverted transfers.
+    /// @dev Recommended: load one table per user transaction, right before it. Several transactions can
+    ///      share one table within a block, but then there are open avoidable edge cases.
     /// @param _entries The execution entries to load
     /// @param _staticEntries The top-level static entries to load
     function loadExecutionTable(
@@ -302,6 +305,8 @@ contract EEZL2 is EEZBase {
     ///      across loads (no per-table balance check). `entries[0]` stays fully general:
     ///      `success == false` reverts the whole delivery, and `revertNextNCalls` on the inbound
     ///      call rolls back its destination effects while the delivery commits.
+    /// @dev Recommended: pass a single entry, the inbound call. Extra entries stay loaded for later calls
+    ///      in the block, which works but opens avoidable edge cases.
     /// @param _entries The execution entries to load (entries[0] is consumed by this call)
     /// @param _staticEntries The static entries to load (used for STATICCALL reads)
     /// @return result The pre-computed return data from `entries[0]`
@@ -351,10 +356,8 @@ contract EEZL2 is EEZBase {
         // that ran regardless of which entry point drove it.
         emit ExecutionConsumed(crossChainCallHash, 0);
 
-        // 3. Execute. `_currentEntryIndex`, `_rollingHash`, `_lastOutgoingCallConsumed`,
-        //    `_executing` are all `transient` and default to zero/false at the start of every tx;
-        //    SYSTEM_ADDRESS invokes this as a top-level call, once per tx, so they're already what
-        //    `_executeEntry` expects (entry index 0, fresh rolling hash, cursor at 0, not executing).
+        // 3. Execute `entries[0]`. The other transient state (`_rollingHash`, `_lastOutgoingCallConsumed`,
+        //    `_executing`) is clean here: zero at the start of a tx, and `_executeEntry` resets it when an entry ends.
         _currentEntryIndex = 0;
         _executeEntry(entry);
 
@@ -362,7 +365,11 @@ contract EEZL2 is EEZBase {
         //    SYSTEM_ADDRESS is not reentry-reachable so no `_insideExecution()` guard is needed.
         entryIndex = 1;
 
-        return entry.returnData;
+        // 5. Deliver the saved outcome; `success == false` reverts the whole delivery. No candidate retry:
+        //    `entries[0]` is the one inbound call.
+        bytes memory returnData = entry.returnData;
+        if (!entry.success) _revertWith(returnData);
+        return returnData;
     }
 
     // ──────────────────────────────────────────────
@@ -379,16 +386,17 @@ contract EEZL2 is EEZBase {
         return entries[_currentEntryIndex].expectedOutgoingCalls;
     }
 
-    /// @notice Resolves a reentrant (outgoing) CALL: a plain-success entry consumed from
-    ///         `expectedOutgoingCalls`, or a reverted entry run as a sub-execution.
-    /// @dev Entries are content-addressed by `expectedOutgoingHash == keccak256(crossChainCallHash, _rollingHash)`,
-    ///      where `_rollingHash` folds every prior call and nesting boundary, so it uniquely pins the
-    ///      execution point. The scan walks STRICT FORWARD from `_lastOutgoingCallConsumed`; the first
-    ///      match IS the entry, and its `success` flag selects the path in `_resolveNestedReentrant`
-    ///      (commit vs run-and-revert). Static entries can't match here — their `crossChainCallHash`
-    ///      folds `isStatic = true`, while this match is keyed with `isStatic = false`; the proxy
-    ///      routes reentrant STATICCALLs to `staticCrossChainCall`. On no match, `_rollingHashCallNotFound`
-    ///      folds CALL_NOT_FOUND so the entry reverts at its rolling-hash check (`RollingHashMismatch`).
+    /// @notice Resolves a reentrant (outgoing) CALL against the current entry's `expectedOutgoingCalls`.
+    /// @dev Expected calls are content-addressed by `expectedOutgoingHash == keccak256(crossChainCallHash, _rollingHash)`,
+    ///      where `_rollingHash` folds every surviving prior call and nesting boundary, so it pins the
+    ///      execution point (a rolled-back frame restores an earlier key).
+    ///      The scan walks strictly forward from `_lastOutgoingCallConsumed`. Static expected calls can't
+    ///      match here — their `crossChainCallHash` folds `isStatic = true`; the proxy routes reentrant
+    ///      STATICCALLs to `staticCrossChainCall`.
+    ///      Candidate retry: several expected calls can match, each predicting a different outcome. Each
+    ///      is tried in its own `_attemptNestedCall` self-call: on any failure it is undone and the next
+    ///      one is tried; the first that checks out delivers its saved result. If none does,
+    ///      CALL_NOT_FOUND is folded so the entry reverts at its own rolling-hash check.
     /// @param crossChainCallHash Outgoing call identity to bind to the current rolling hash for lookup.
     /// @return Matched successful call's return data, or empty bytes after marking a missing call.
     function _consumeNestedCall(bytes32 crossChainCallHash) internal returns (bytes memory) {
@@ -396,115 +404,118 @@ contract EEZL2 is EEZBase {
         bytes32 expectedOutgoingHash = _computeExpectedL1toL2Hash(crossChainCallHash, _rollingHash);
 
         for (uint256 i = _lastOutgoingCallConsumed; i < expectedCalls.length; i++) {
-            if (expectedCalls[i].expectedOutgoingHash == expectedOutgoingHash) {
-                // Advance the cursor PAST this match before resolving it
-                _lastOutgoingCallConsumed = i + 1;
-                return _resolveNestedReentrant(expectedCalls[i], crossChainCallHash);
+            ExpectedOutgoingCrossChainCall storage expectedCall = expectedCalls[i];
+            if (expectedCall.expectedOutgoingHash != expectedOutgoingHash) continue;
+
+            try this._attemptNestedCall(i, crossChainCallHash) {}
+            catch {
+                // The attempt was reverted: try the next match.
+                continue;
             }
+
+            // The prediction checked out: deliver the saved outcome.
+            bytes memory returnData = expectedCall.returnData;
+            if (!expectedCall.success) _revertWith(returnData);
+            // `returnData` isn't folded: the checkpoint already fixes everything the remote answer depends on, and
+            // every expected call's answer must be proven correct for its own inputs.
+            _rollingHashNestedEnd();
+            return returnData;
         }
 
-        // No match: CALL_NOT_FOUND is a distinct tag from the CALL_END(true, "") folded for a normal
-        // empty return, so it can't be forged as one. The hash divergence is what the entry boundary
-        // checks. ContextResult carries it across deliberate revert spans; an ordinary
+        // No expected call checked out. Recorded once, after the loop, since every rejected attempt was undone.
+        // CALL_NOT_FOUND is a distinct tag from the CALL_END(true, "") folded for a normal empty return, so it
+        // can't be forged as one. ContextResult carries it across deliberate revert spans; an ordinary
         // enclosing revert rolls back the marker with the rest of that frame.
         _rollingHashCallNotFound(crossChainCallHash);
         return "";
     }
 
-    /// @notice Resolves a matched reentrant (outgoing) CALL by running its OWN `incomingCalls[]` sub-array.
-    /// @dev Takes the matched entry by `storage` pointer (the caller already resolved + indexed it, and
-    ///      advanced `_lastOutgoingCallConsumed` past it). SUCCESS commits the sub-execution into the
-    ///      host's continuous `_rollingHash` (NESTED_END) and returns `returnData`. REVERTED checks the
-    ///      sub-hash against `revertedOrStaticRollingHash` and reverts with `returnData`; the terminal
-    ///      revert rolls back the frame's state, hash, and cursor (no save needed).
-    /// @param expectedOutgoing Matched row containing incoming sub-calls, the expected outcome, and cached result.
-    /// @param crossChainCallHash Outgoing call identity folded into the nested-frame opening hash.
-    /// @return Cached return data when the matched call succeeds; a matched failure reverts with its cached data.
-    function _resolveNestedReentrant(
-        ExpectedOutgoingCrossChainCall storage expectedOutgoing,
-        bytes32 crossChainCallHash
-    )
-        internal
-        returns (bytes memory)
-    {
-        CrossChainCall[] memory incomingCalls = expectedOutgoing.incomingCalls;
+    /// @notice Tries one matching expected call: runs its `incomingCalls` and checks the resulting hash against
+    ///         its `rollingHash`. Runs in its own self-call so a rejected attempt is fully undone.
+    /// @dev Never reverts with the saved `returnData` (the caller delivers it), and application reverts are
+    ///      captured by the low-level call, so a failure here comes from manager code or running out of gas.
+    /// @param index Candidate position in the current entry's `expectedOutgoingCalls`.
+    /// @param crossChainCallHash Outgoing call identity folded into NESTED_BEGIN.
+    function _attemptNestedCall(uint256 index, bytes32 crossChainCallHash) external onlySelf {
+        // Consume this expected call first, so reentrant calls made by its `incomingCalls` only match later ones.
+        // Undone with the rest of the attempt on any failure.
+        _lastOutgoingCallConsumed = index + 1;
 
-        // Open the frame and run the sub-array (cursor already advanced by the caller, so the sub-frame's
-        // own reentrant calls scan strictly forward).
+        // The table lives in storage, so the expected call is read here by index (no copy across the self-call).
+        ExpectedOutgoingCrossChainCall storage expectedCall = _getExpectedOutgoingCalls()[index];
+
+        // Fold NESTED_BEGIN and run the calls this expected call predicts.
         _rollingHashNestedBegin(crossChainCallHash);
-        _processIncomingCalls(incomingCalls);
+        _processIncomingCalls(expectedCall.incomingCalls);
 
-        if (expectedOutgoing.success) {
-            // Defensive check of the prover constraint: the field is unused when success.
-            if (expectedOutgoing.revertedOrStaticRollingHash != bytes32(0)) {
-                revert SuccessRowWithRevertedOrStaticHash();
-            }
-            // Updates the rolling hash closing the nested call
-            _rollingHashNestedEnd();
-            return expectedOutgoing.returnData;
-        } else {
-            // It reverts with the expected saved revert data only if the expected rolling hash matches
-            if (_rollingHash != expectedOutgoing.revertedOrStaticRollingHash) revert RollingHashMismatch();
-            bytes memory returnData = expectedOutgoing.returnData;
-            assembly {
-                revert(add(returnData, 0x20), mload(returnData))
-            }
-        }
+        // Wrong prediction: revert so the caller undoes this attempt and tries the next matching expected call.
+        if (_rollingHash != expectedCall.rollingHash) revert RollingHashMismatch();
     }
 
-    /// @notice Consumes the next execution entry (forward-scanning for the matching `proxyEntryHash`),
-    ///         runs it, and verifies the rolling hash.
-    /// @dev Forward-scan from the cursor skips intervening non-matches so a top-level call can reach
-    ///      past failed entries only when their hashes do not match the new call. A matching
-    ///      failed entry is retried because its revert restores the cursor.
-    ///      Reverting calls are normal entries (`success == false`); the static pool is read-only.
-    /// @param crossChainCallHash The expected action input hash for the next entry
+    /// @notice Finds and executes the next entry for this call, then returns or reverts with its saved result.
+    /// @dev Forward-scans from `entryIndex`, skipping entries whose `proxyEntryHash` doesn't match.
+    ///      Candidate retry: several entries can match the same call, each predicting a different outcome.
+    ///      They are tried in order, each in its own `_attemptExecuteEntry` self-call: on a failure
+    ///      everything the attempt did is undone and the next one is tried; the first that checks out wins.
+    ///      Application reverts are captured by the low-level call, so an attempt only fails with a manager
+    ///      error or out of gas. Empty revert data means out of gas: it is re-raised at once, so the caller's
+    ///      gas budget cannot skip a candidate. If every match fails, the last failure is re-raised; with no
+    ///      match at all, `EntryNotFound`.
+    /// @param crossChainCallHash The `proxyEntryHash` the entry must carry
     /// @param callGas Outgoing call's gas-hash field, included in EntryNotFound if lookup fails.
-    /// @return result The pre-computed return data from the action
-    function _consumeAndExecute(bytes32 crossChainCallHash, uint64 callGas) internal returns (bytes memory result) {
-        uint256 idx = _findMatchingEntry(entryIndex, crossChainCallHash, callGas);
-        entryIndex = idx + 1;
-        ExecutionEntry storage entry = entries[idx];
+    /// @return The entry's pre-computed return data
+    function _consumeAndExecute(bytes32 crossChainCallHash, uint64 callGas) internal returns (bytes memory) {
+        uint256 length = entriesLength;
+        // Last failed attempt's revert data; never empty once set (empty data is re-raised at once).
+        bytes memory lastRevert;
+        for (uint256 i = entryIndex; i < length; i++) {
+            ExecutionEntry storage entry = entries[i];
+            if (entry.proxyEntryHash != crossChainCallHash) continue;
 
-        emit ExecutionConsumed(crossChainCallHash, idx);
+            try this._attemptExecuteEntry(i) {}
+            catch (bytes memory reason) {
+                // Out of gas: stop rather than let the gas budget pick a later candidate.
+                if (reason.length == 0) _revertWith(reason);
+                // Wrong prediction: remember why and try the next match.
+                lastRevert = reason;
+                continue;
+            }
 
-        _currentEntryIndex = idx;
+            // The entry was found: deliver its saved outcome.
+            bytes memory returnData = entry.returnData;
+
+            // Revert in case of success = false, otherwise return
+            if (!entry.success) _revertWith(returnData);
+            return returnData;
+        }
+
+        // Every match failed: re-raise the last failure. No match at all: `EntryNotFound`.
+        if (lastRevert.length != 0) _revertWith(lastRevert);
+        revert EntryNotFound(crossChainCallHash, callGas);
+    }
+
+    /// @notice Runs one candidate entry in an isolated self-call, so a revert undoes everything it did.
+    /// @dev Never reverts with the saved `returnData` (the caller delivers it), and application reverts are
+    ///      captured by the low-level call, so a failure here comes from manager code or running out of gas.
+    /// @param index Candidate position in `entries`.
+    function _attemptExecuteEntry(uint256 index) external onlySelf {
+        entryIndex = index + 1;
+        ExecutionEntry storage entry = entries[index];
+
+        emit ExecutionConsumed(entry.proxyEntryHash, index);
+
+        _currentEntryIndex = index;
         _executeEntry(entry);
 
         // Reset the entry pointer now the entry is done (hygiene/symmetry — it's only read
         // mid-`_executeEntry` and always re-set before the next read). On a revert it rolls back to 0.
         _currentEntryIndex = 0;
-
-        return entry.returnData;
     }
 
-    /// @notice Forward-scans `entries` from `startIndex` for the FIRST entry whose `proxyEntryHash`
-    ///         matches `crossChainCallHash`, returning its index. Reverts `EntryNotFound` if the
-    ///         scan reaches the end with no match.
-    /// @param startIndex Inclusive first index to inspect in entries.
-    /// @param crossChainCallHash Required proxy-entry hash.
-    /// @param callGas Outgoing call's gas-hash field, included in EntryNotFound if lookup fails.
-    /// @return Index of the first matching entry; reverts if no candidate matches.
-    function _findMatchingEntry(
-        uint256 startIndex,
-        bytes32 crossChainCallHash,
-        uint64 callGas
-    )
-        internal
-        view
-        returns (uint256)
-    {
-        uint256 queueLen = entriesLength;
-        for (uint256 i = startIndex; i < queueLen; i++) {
-            if (entries[i].proxyEntryHash == crossChainCallHash) return i;
-        }
-        revert EntryNotFound(crossChainCallHash, callGas);
-    }
-
-    /// @notice Seeds the rolling hash, processes the entry's direct calls, verifies the rolling
-    ///         hash, and (when `!success`) reverts with the entry's `returnData`.
+    /// @notice Seeds the rolling hash, processes the entry's direct calls and verifies the rolling hash.
+    ///         The caller delivers the entry's `success` / `returnData`.
     /// @dev `entry.incomingCalls` is only the calls it runs directly (each reentrant frame carries its own
-    ///      sub-calls); `_processIncomingCalls` runs the whole array, with early return on gas shortage .
+    ///      sub-calls); `_processIncomingCalls` runs the whole array, with early return on gas shortage.
     ///      `_executing` is set true for the whole span (backs `_insideExecution()`) so a reentrant call routes through `_consumeNestedCall`.
     ///      Proxy re-entries resolve the reentrant table from storage via `_getExpectedOutgoingCalls()`.
     /// @param entry Stored execution entry whose calls, rolling hash, and expected outcome are processed.
@@ -527,16 +538,6 @@ contract EEZL2 is EEZBase {
 
         emit EntryExecuted(_currentEntryIndex, _rollingHash, entry.incomingCalls.length, _lastOutgoingCallConsumed);
 
-        // Top-level reverting entry: the trace is now verified, so unwind everything — the inbound
-        // value, the cursor advance, and these cleanups all roll back with the revert, surfacing
-        // `returnData` to the caller. Mirrors `_resolveNestedReentrant`'s `!success` branch.
-        if (!entry.success) {
-            bytes memory returnData = entry.returnData;
-            assembly {
-                revert(add(returnData, 0x20), mload(returnData))
-            }
-        }
-
         _executing = false; // resets _insideExecution() to false
         _rollingHash = bytes32(0); // reset so the next entry's `_seedRollingHash` zero-guard passes
     }
@@ -556,8 +557,7 @@ contract EEZL2 is EEZBase {
     ///         Receives the span slice by `memory` (ABI-encoded across the self-call) since a
     ///         `storage` ref can't cross an external boundary; walks the slice, possibly stopping on gas shortage.
     /// @param calls Call span to execute before reverting with the resulting hash and outgoing-call cursor.
-    function executeInContextAndRevert(CrossChainCall[] memory calls) external {
-        if (msg.sender != address(this)) revert NotSelf();
+    function executeInContextAndRevert(CrossChainCall[] memory calls) external onlySelf {
         _processIncomingCalls(calls);
         revert ContextResult(_rollingHash, _lastOutgoingCallConsumed);
     }
@@ -630,11 +630,16 @@ contract EEZL2 is EEZBase {
                 if (i + revertNextNCalls > calls.length) {
                     revert RevertSpanOutOfBounds(i, revertNextNCalls, calls.length);
                 }
-                // Zero the trigger's span marker in our throwaway memory copy (the slice copies it),
+                // Zero the trigger's span marker in our throwaway memory copy (the span references it),
                 // so the isolated re-run reads it as a normal call instead of recursing into the span.
+                // `calls` is a per-frame copy (from storage, or ABI-decoded by a self-call), so the write
+                // cannot leak into another candidate attempt.
                 calls[i].revertNextNCalls = 0;
 
-                CrossChainCall[] memory revertedSpan = _sliceCrossChainCalls(calls, i, revertNextNCalls);
+                CrossChainCall[] memory revertedSpan = new CrossChainCall[](revertNextNCalls);
+                for (uint256 j; j < revertedSpan.length; j++) {
+                    revertedSpan[j] = calls[i + j];
+                }
                 try this.executeInContextAndRevert(revertedSpan) {}
                 catch (bytes memory revertData) {
                     (_rollingHash, _lastOutgoingCallConsumed) = _decodeContextResult(revertData);
@@ -691,7 +696,7 @@ contract EEZL2 is EEZBase {
                 if (expectedCall.expectedOutgoingHash == expectedOutgoingHash) {
                     if (_resolveStaticEntry(
                             expectedCall.incomingCalls,
-                            expectedCall.revertedOrStaticRollingHash,
+                            expectedCall.rollingHash,
                             expectedCall.success,
                             expectedCall.returnData
                         )) {
@@ -721,13 +726,13 @@ contract EEZL2 is EEZBase {
     ///         Empty sub-call arrays hash to zero and are also checked. A matching failed
     ///         entry reverts with its cached data; a matching successful entry returns true.
     /// @param calls Stored read-only sub-calls to replay for this candidate.
-    /// @param revertedOrStaticRollingHash Expected accumulator of the sub-call outcomes.
+    /// @param rollingHash Expected accumulator of the sub-call outcomes.
     /// @param success Whether a matching candidate should return successfully or revert.
     /// @param returnData Cached revert payload used when the hash matches and success is false.
     /// @return True for a matching successful candidate, false for a hash mismatch; a matching failure reverts.
     function _resolveStaticEntry(
         CrossChainCall[] storage calls,
-        bytes32 revertedOrStaticRollingHash,
+        bytes32 rollingHash,
         bool success,
         bytes memory returnData
     )
@@ -735,7 +740,7 @@ contract EEZL2 is EEZBase {
         view
         returns (bool)
     {
-        if (_processStaticIncomingCalls(calls) != revertedOrStaticRollingHash) {
+        if (_processStaticIncomingCalls(calls) != rollingHash) {
             return false;
         }
 
@@ -748,7 +753,7 @@ contract EEZL2 is EEZBase {
     }
 
     /// @notice Runs the static entry's `calls[]` in static context, folding an untagged rolling hash verified
-    ///         against `StaticExecutionEntryL2.rollingHash` / `ExpectedOutgoingCrossChainCall.revertedOrStaticRollingHash`.
+    ///         against `StaticExecutionEntryL2.rollingHash` / `ExpectedOutgoingCrossChainCall.rollingHash`.
     /// @dev No `revertNextNCalls` handling — there is no state to roll back (== 0 is a prover
     ///      constraint); referenced proxies must already be deployed (CREATE2 is unavailable
     ///      inside a STATICCALL frame).
@@ -808,38 +813,5 @@ contract EEZL2 is EEZBase {
     /// @return ROLLUP_ID, the configured identifier of this L2.
     function _getRollupId() internal view override returns (uint64) {
         return ROLLUP_ID;
-    }
-
-    /// @notice Copies the `n`-call span at `start` into a fresh memory array. Explicit field copy
-    ///         (not element assignment) so the fresh structs don't alias the caller's array. The
-    ///         caller zeroes the trigger's `revertNextNCalls` before slicing (so `span[0]` copies 0
-    ///         and the isolated re-run won't recurse into the same span).
-    /// @param calls Source call array.
-    /// @param start Inclusive first index of the span.
-    /// @param n Number of calls to copy; the span must fit within calls.
-    /// @return span Fresh array of copied call structs sharing the source calldata byte buffers.
-    function _sliceCrossChainCalls(
-        CrossChainCall[] memory calls,
-        uint256 start,
-        uint256 n
-    )
-        internal
-        pure
-        returns (CrossChainCall[] memory span)
-    {
-        span = new CrossChainCall[](n);
-        for (uint256 k = 0; k < n; k++) {
-            CrossChainCall memory source = calls[start + k];
-            span[k] = CrossChainCall({
-                revertNextNCalls: source.revertNextNCalls,
-                isStatic: source.isStatic,
-                gas: source.gas,
-                sourceAddress: source.sourceAddress,
-                sourceRollupId: source.sourceRollupId,
-                targetAddress: source.targetAddress,
-                value: source.value,
-                data: source.data
-            });
-        }
     }
 }

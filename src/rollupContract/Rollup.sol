@@ -172,9 +172,10 @@ contract Rollup is IRollupContract, OwnableUpgradeable {
     ///         commit for the L1 block selected by this rollup's `builderData`. The registry folds the
     ///         result into the batch's shared public input, so the proof attests against this
     ///         exact L1 view.
-    /// @dev Reference impl returns ABI-encoded `(timestamp, blockHash)` with timestamp 0: a
-    ///      past block's timestamp can't be recovered on-chain (only `block.timestamp` of the
-    ///      current block is available), so it's read off-chain from the header instead.
+    /// @dev Zero returns empty bytes. `type(uint64).max` binds `(block.timestamp, previous block hash)`.
+    ///      Any other block binds `(0, blockhash)`: a past block's timestamp can't be read on-chain, so
+    ///      it is taken off-chain from the header. Reverts `BlockHashUnavailable` when the hash is out of
+    ///      range, and `UnsupportedBuilderData` for inputs above `uint64.max`.
     /// @param builderData L1 block selector encoded as bytes32(uint256(number)); must fit uint64.
     ///        0 = no block context (empty blob);
     ///        type(uint64).max = latest context (current timestamp + last block header).

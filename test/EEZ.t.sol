@@ -256,7 +256,8 @@ contract EEZTest is Base {
 
     function test_CreateCrossChainProxy_DuplicateReverts() public {
         address proxy = rollups.createCrossChainProxy(address(0x1234), uint64(1));
-        vm.expectRevert();
+        // The second CREATE2 collides with the deployed proxy.
+        vm.expectRevert(EEZBase.ProxyDeploymentFailed.selector);
         rollups.createCrossChainProxy(address(0x1234), uint64(1));
         assertEq(rollups.getOrCreateCrossChainProxy(address(0x1234), uint64(1)), proxy);
     }
@@ -330,9 +331,12 @@ contract EEZTest is Base {
     function test_PostBatch_ExpectedRootPin_Mismatch_Reverts() public {
         RollupHandle memory r = _makeRollup(keccak256("root"));
         ExpectedRootPerRollup[] memory pins = new ExpectedRootPerRollup[](1);
-        pins[0] = ExpectedRootPerRollup({rollupId: uint64(r.id), root: keccak256("WRONG")});
+        pins[0] = ExpectedRootPerRollup({rollupId: uint64(r.id), root: bytes32(0)});
         ExecutionEntry[] memory entries = new ExecutionEntry[](1);
         entries[0] = _immediateEntry(r.id, keccak256("root"), keccak256("next"));
+        vm.expectRevert(abi.encodeWithSelector(EEZ.ExpectedRootMismatch.selector, uint64(r.id)));
+        _postBatchWithPins(r, entries, pins);
+        pins[0].root = bytes32(type(uint256).max);
         vm.expectRevert(abi.encodeWithSelector(EEZ.ExpectedRootMismatch.selector, uint64(r.id)));
         _postBatchWithPins(r, entries, pins);
     }
@@ -540,6 +544,15 @@ contract EEZTest is Base {
     /// @notice L2Tx entries (`proxyEntryHash == 0`) must be canonical (`success == true`, empty
     ///         `returnData`) — defensive check of the prover constraint; a queued violator
     ///         would poison `executeL2Txs` for the block.
+    function test_SubBatch_L2TxRejectsReturnData() public {
+        RollupHandle memory r = _makeRollup(bytes32(0));
+        ExecutionEntry[] memory entries = new ExecutionEntry[](1);
+        entries[0] = _emptyImmediateEntry(r.id);
+        entries[0].returnData = hex"01";
+        vm.expectRevert(abi.encodeWithSelector(EEZ.L2TxEntryNotCanonical.selector, 0));
+        _postBatchOne(r, entries, _emptyStaticEntries(), 1, 0);
+    }
+
     function test_SubBatch_L2TxEntryNotCanonicalReverts() public {
         RollupHandle memory r = _makeRollup(bytes32(0));
 
@@ -620,6 +633,10 @@ contract EEZTest is Base {
     }
 
     function test_ExecuteInContext_NotSelfReverts() public {
+        vm.prank(address(uint160(address(rollups)) - 1));
+        vm.expectRevert(EEZBase.NotSelf.selector);
+        rollups.executeInContextAndRevert(_emptyCalls());
+        vm.prank(address(uint160(address(rollups)) + 1));
         vm.expectRevert(EEZBase.NotSelf.selector);
         rollups.executeInContextAndRevert(_emptyCalls());
     }
@@ -682,8 +699,8 @@ contract EEZTest is Base {
         // InsufficientRollupBalance raised inside the immediate L2Tx run → caught → L2TxSkipped.
         // A surviving no-op keeps the run from being 100% failed (AllImmediateL2TxsFailed).
         entries = _withNoopImmediate(entries, r.id, bytes32(0));
-        vm.expectEmit(true, false, false, false);
-        emit EEZ.L2TxSkipped(0, "");
+        vm.expectEmit(true, false, false, true, address(rollups));
+        emit EEZ.L2TxSkipped(0, abi.encodeWithSelector(EEZ.InsufficientRollupBalance.selector));
         _postBatchOne(r, entries, _emptyStaticEntries(), 2, 0);
         assertEq(_getRollupState(r.id), bytes32(0));
         assertEq(_getRollupEtherBalance(r.id), 0);
@@ -726,7 +743,7 @@ contract EEZTest is Base {
         nested[0] = ExpectedL1ToL2Call({
             expectedL1toL2Hash: _expectedL1toL2Hash(nestedHash, fireHash),
             l2ToL1Calls: _emptyCalls(),
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: _hNestedBegin(fireHash, nestedHash),
             success: true,
             returnData: ""
         });
@@ -741,16 +758,16 @@ contract EEZTest is Base {
     function test_ReentrantValue_CountedInEtherAccounting() public {
         RollupHandle memory r = _makeRollup(bytes32(0));
         uint64 rid = uint64(r.id);
-        _fundRollup(rid, 2 ether);
+        _fundRollup(rid, 3 ether); // 1 ether remains available before the nested receipt.
 
         // 2 ether out at the top level, 1.5 ether back in reentrantly → net -0.5 ether.
         (ExecutionEntry[] memory entries, ValueForwarder forwarder) = _reentrantValueEntry(rid, -0.5 ether);
         _postBatchAutoTransient(r, entries);
 
         assertEq(_getRollupState(rid), keccak256("s1"));
-        assertEq(_getRollupEtherBalance(rid), 1.5 ether);
+        assertEq(_getRollupEtherBalance(rid), 2.5 ether);
         assertEq(address(forwarder).balance, 0.5 ether);
-        assertEq(address(rollups).balance, 1.5 ether);
+        assertEq(address(rollups).balance, 2.5 ether);
     }
 
     function test_ReentrantValue_NotCredited_ImmediateSkipped() public {
@@ -789,7 +806,7 @@ contract EEZTest is Base {
     )
         internal
         pure
-        returns (bytes32 h, bytes32 fireHash)
+        returns (bytes32 h, bytes32 fireHash, bytes32 checkpoint)
     {
         h = _hEntryBegin(deltas, bytes32(0));
         h = _hCallBegin(h, cchTop); // top-level begin
@@ -797,6 +814,7 @@ contract EEZTest is Base {
         h = _hNestedBegin(h, nestedHash); // reentry begin
         h = _hCallBegin(h, cchSink); // nested outflow begin
         h = _hCallEnd(h, true, ""); // nested outflow end — plain ETH transfer returns ""
+        checkpoint = h;
         h = _hNestedEnd(h); // reentry end
         h = _hCallEnd(h, true, abi.encode(uint256(2 ether))); // forward() returns msg.value
     }
@@ -828,13 +846,14 @@ contract EEZTest is Base {
             _ccHash(NOT_STATIC_CALL, L2_SENDER, rid, address(forwarder), MAINNET_ROLLUP_ID, 2 ether, forwardData);
 
         // Extracted into a sub-frame to keep this builder under the stack-depth limit.
-        (bytes32 h, bytes32 fireHash) = _nestedOutflowRollingHash(
+        (bytes32 h, bytes32 fireHash, bytes32 checkpoint) = _nestedOutflowRollingHash(
             deltas, cchTop, nestedHash, _ccHash(NOT_STATIC_CALL, L2_SENDER, rid, sink, MAINNET_ROLLUP_ID, 1 ether, "")
         );
 
         // Assembled in a sub-frame to keep this builder under the stack-depth limit.
-        entries =
-            _assembleNestedOutflowEntry(rid, deltas, calls, subCalls, _expectedL1toL2Hash(nestedHash, fireHash), h);
+        entries = _assembleNestedOutflowEntry(
+            rid, deltas, calls, subCalls, _expectedL1toL2Hash(nestedHash, fireHash), h, checkpoint
+        );
     }
 
     /// @notice Final entry assembly for `_nestedOutflowEntry`, in a sub-frame for stack-depth headroom.
@@ -844,7 +863,8 @@ contract EEZTest is Base {
         L2ToL1Call[] memory calls,
         L2ToL1Call[] memory subCalls,
         bytes32 nestedKey,
-        bytes32 rollingHash
+        bytes32 rollingHash,
+        bytes32 checkpoint
     )
         internal
         pure
@@ -852,11 +872,7 @@ contract EEZTest is Base {
     {
         ExpectedL1ToL2Call[] memory nested = new ExpectedL1ToL2Call[](1);
         nested[0] = ExpectedL1ToL2Call({
-            expectedL1toL2Hash: nestedKey,
-            l2ToL1Calls: subCalls,
-            revertedOrStaticRollingHash: bytes32(0),
-            success: true,
-            returnData: ""
+            expectedL1toL2Hash: nestedKey, l2ToL1Calls: subCalls, rollingHash: checkpoint, success: true, returnData: ""
         });
 
         entries = new ExecutionEntry[](1);
@@ -985,6 +1001,30 @@ contract EEZTest is Base {
     //  Rolling-hash failure modes
     // ──────────────────────────────────────────────
 
+    function test_MutableLookupSkipsStaleRootsOnBothSides() public {
+        bytes32 live = bytes32(uint256(7));
+        RollupHandle memory r = _makeRollup(live);
+        uint64 rid = uint64(r.id);
+        address proxy = rollups.createCrossChainProxy(address(target), rid);
+        bytes memory cd = abi.encodeCall(TestTarget.setValue, (42));
+        bytes32 key = _ccHash(NOT_STATIC_CALL, address(this), 0, address(target), rid, 0, cd);
+        ExecutionEntry[] memory entries = new ExecutionEntry[](3);
+        for (uint256 i; i < entries.length; ++i) {
+            bytes32 pin = i == 0 ? bytes32(uint256(6)) : i == 1 ? bytes32(uint256(8)) : live;
+            entries[i] = _shellEntry(rid, _oneDelta(rid, pin, keccak256("next"), 0));
+            entries[i].proxyEntryHash = key;
+            entries[i].rollingHash = _hEntryBegin(entries[i].rollupUpdates, key);
+            entries[i].returnData = abi.encode(i);
+        }
+        _postBatchOne(r, entries, _emptyStaticEntries(), 0, 0);
+        vm.expectEmit(true, true, false, true, address(rollups));
+        emit EEZBase.CrossChainCallExecuted(key, proxy, address(this), cd, 0);
+        (bool ok, bytes memory answer) = proxy.call(cd);
+        assertTrue(ok);
+        assertEq(answer, abi.encode(uint256(2)));
+        assertEq(_getRollupState(r.id), keccak256("next"));
+    }
+
     function test_RollingHashMismatch_Reverts() public {
         RollupHandle memory r = _makeRollup(bytes32(0));
         uint64 rid = uint64(r.id);
@@ -999,7 +1039,7 @@ contract EEZTest is Base {
         entries[0].rollingHash = bytes32(uint256(0xdead)); // wrong!
         _postBatchOne(r, entries, _emptyStaticEntries(), 0, 0);
         vm.expectRevert(EEZBase.RollingHashMismatch.selector);
-        proxyAddr.call(cd);
+        TestTarget(payable(proxyAddr)).setValue(42);
     }
 
     /// @notice Providing more top-level calls than the entry's `rollingHash` accounts for diverges
@@ -1027,7 +1067,7 @@ contract EEZTest is Base {
         entries[0].rollingHash = _oneCallHash(deltas, ah, cch, true, "");
         _postBatchOne(r, entries, _emptyStaticEntries(), 0, 0);
         vm.expectRevert(EEZBase.RollingHashMismatch.selector);
-        proxyAddr.call(cd);
+        TestTarget(payable(proxyAddr)).setValue(42);
     }
 
     // ──────────────────────────────────────────────
@@ -1353,7 +1393,7 @@ contract EEZTest is Base {
             expectedL1toL2Hash: _expectedL1toL2Hash(innerHash, fireHash),
             l2ToL1Calls: _emptyCalls(),
             // REVERTED frame checks its mid-call hash == _rollingHash after NESTED_BEGIN (no sub-calls).
-            revertedOrStaticRollingHash: _hNestedBegin(fireHash, innerHash),
+            rollingHash: _hNestedBegin(fireHash, innerHash),
             success: false,
             returnData: bytes("inner reverts")
         });
@@ -1375,12 +1415,9 @@ contract EEZTest is Base {
         assertEq(scap.targetCounter(), 0, "inner call must not have executed");
     }
 
-    /// @notice Defensive check: a SUCCESS reentrant row carrying a non-zero
-    ///         `revertedOrStaticRollingHash` is rejected at resolution
-    ///         (`SuccessRowWithRevertedOrStaticHash`). The caller bubbles the revert, so the top call
-    ///         closes CALL_END(false, <selector>) — folding the exact revert data into the entry's
-    ///         rolling hash pins which error fired (any other failure diverges the hash).
-    function test_NestedSuccessLookup_RevertedOrStaticHashNonZero_Reverts() public {
+    /// @notice A stale success row yields empty data. The typed caller reverts while decoding it,
+    /// rolling back its nested miss marker, and the enclosing processor observes the empty revert.
+    function test_NestedSuccessLookup_WrongCheckpointCannotReturnSavedResult() public {
         RollupHandle memory r = _makeRollup(bytes32(0));
         uint64 rid = uint64(r.id);
 
@@ -1401,13 +1438,12 @@ contract EEZTest is Base {
         reentrant[0] = ExpectedL1ToL2Call({
             expectedL1toL2Hash: _expectedL1toL2Hash(innerHash, fireHash),
             l2ToL1Calls: _emptyCalls(),
-            revertedOrStaticRollingHash: keccak256("junk"), // non-zero on a SUCCESS row — rejected
+            rollingHash: keccak256("wrong checkpoint"),
             success: true,
             returnData: ""
         });
 
-        bytes memory errData = abi.encodeWithSelector(EEZBase.SuccessRowWithRevertedOrStaticHash.selector);
-        bytes32 h = _hCallEnd(fireHash, false, errData);
+        bytes32 h = _hCallEnd(fireHash, false, "");
 
         ExecutionEntry[] memory entries = new ExecutionEntry[](1);
         entries[0] = _shellEntry(rid, deltas);
@@ -1417,7 +1453,7 @@ contract EEZTest is Base {
 
         _postBatchAutoTransient(r, entries);
 
-        assertEq(_getRollupState(rid), keccak256("s1"), "entry commits only if the exact selector was folded");
+        assertEq(_getRollupState(rid), keccak256("s1"), "outer entry verified the caller revert");
         assertEq(cap.counter(), 0, "outer call must have reverted");
         assertEq(cap.targetCounter(), 0, "inner call must not have executed");
     }
@@ -1444,7 +1480,7 @@ contract EEZTest is Base {
         reentrant[0] = ExpectedL1ToL2Call({
             expectedL1toL2Hash: keccak256("wrong-position"), // never matches the fire-time key
             l2ToL1Calls: _emptyCalls(),
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: bytes32(0),
             success: false,
             returnData: bytes("inner reverts")
         });

@@ -207,14 +207,14 @@ abstract contract MultiCallNestedL2Actions {
         nested[0] = ExpectedL1ToL2Call({
             expectedL1toL2Hash: expectedL1toL2Hash(ccInner, rhFire0),
             l2ToL1Calls: noCalls(),
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: RollingHashBuilder.appendNestedBegin(rhFire0, ccInner),
             success: true,
             returnData: abi.encode(uint256(1))
         });
         nested[1] = ExpectedL1ToL2Call({
             expectedL1toL2Hash: expectedL1toL2Hash(ccInner, rhFire1),
             l2ToL1Calls: noCalls(),
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: RollingHashBuilder.appendNestedBegin(rhFire1, ccInner),
             success: true,
             returnData: abi.encode(uint256(2))
         });

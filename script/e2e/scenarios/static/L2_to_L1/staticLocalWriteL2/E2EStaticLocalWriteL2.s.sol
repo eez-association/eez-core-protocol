@@ -215,7 +215,7 @@ abstract contract StaticLocalWriteL2Actions is Script {
             e.expectedL1ToL2Calls[i] = ExpectedL1ToL2Call({
                 expectedL1toL2Hash: expectedL1toL2Hash(_rateHash(a), rh),
                 l2ToL1Calls: new L2ToL1Call[](0),
-                revertedOrStaticRollingHash: bytes32(0),
+                rollingHash: bytes32(0),
                 success: true,
                 returnData: abi.encode(_rateAt(i))
             });

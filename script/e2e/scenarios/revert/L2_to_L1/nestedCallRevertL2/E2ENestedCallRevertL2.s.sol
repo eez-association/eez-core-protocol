@@ -209,15 +209,15 @@ abstract contract NestedCallRevertL2Actions {
 
         // Sub-frame hash at the revert point: NESTED_BEGIN over an empty sub-array (the
         // reverted L2 frame makes no calls back into L1). No NESTED_END: the manager checks
-        // `revertedOrStaticRollingHash` right after the sub-calls run and then reverts —
-        // NESTED_END is folded only on the success path (`_resolveNestedReentrant`).
+        // `rollingHash` right after the sub-calls run and then reverts —
+        // NESTED_END is folded only on the success path (`_consumeNestedCall`).
         bytes32 revertedSubHash = RollingHashBuilder.appendNestedBegin(rhFire, ccInner);
 
         ExpectedL1ToL2Call[] memory nested = new ExpectedL1ToL2Call[](1);
         nested[0] = ExpectedL1ToL2Call({
             expectedL1toL2Hash: expectedL1toL2Hash(ccInner, rhFire),
             l2ToL1Calls: noCalls(),
-            revertedOrStaticRollingHash: revertedSubHash,
+            rollingHash: revertedSubHash,
             success: false,
             returnData: _revertData()
         });

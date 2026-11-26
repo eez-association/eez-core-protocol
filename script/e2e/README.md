@@ -167,7 +167,7 @@ bash script/e2e/run/local/parallel.sh counter bridge
 
 Use exported variables or an optional `chain.env` in the repo root (gitignored).
 `DEVNET_ENV=<file>` explicitly selects another file. Discovery uses Bash,
-`curl`, `jq`, and `bc`. Python 3 is still used by setup balance calculations and
+`curl`, `jq`, and `bc`. Python 3 is used by setup balance calculations and
 the remaining setup regression tests. Fresh network runs call `eez_composerInfo` once on `L1_FRONT` and check
 both chain RPC IDs before funding or deployment. A metadata failure, malformed
 response, or chain mismatch stops the run. Other endpoints are not queried for
@@ -461,16 +461,15 @@ It reads completion logs from the pinned settlement block: the protocol
 requires deferred consumption in the posting block. Each scenario's expected
 `success=true` entries are expected to commit; a queued but unused or skipped entry
 does not satisfy this check. Reverting entries and static reads retain their input
-checks but have no required completion event. L1's final nested cursor is no longer
-emitted or checked directly; nested table contents and rolling hashes still are.
+checks but have no required completion event. L1's final nested cursor is not
+emitted or checked directly; nested table contents and rolling hashes are.
 The regression tests in `test/E2EEventVerification.t.sol` exercise missing,
 unrelated, duplicate and malformed completion evidence, both event layouts,
 single-use L2 table matching, and decoder summaries.
 
 ## Verification TODO
 
-The current runners use the existing Solidity verifier and current event ABI.
-The proposed Python settlement collector was removed. Passing the current local
+The runners use the Solidity verifier and the current event ABI. Passing the local
 scenarios does not establish coverage of the deferred cases below.
 
 - [ ] Associate L1 completions with the exact posting occurrence and queue generation.
@@ -500,7 +499,7 @@ scenarios does not establish coverage of the deferred cases below.
   also accepts an unexpected lookup failure. Add negative tests for the wrong
   revert reason and for an unused posted reverting entry.
 - [ ] Extend occurrence attribution to L2 table replacements. Exact loaded entries
-  and completion logs now have single-use matching, but matching across a queried
+  and completion logs have single-use matching, but matching across a queried
   block set is not a complete reconstruction of each table-load generation.
 
 Backward compatibility with older event ABIs is outside the current scope.

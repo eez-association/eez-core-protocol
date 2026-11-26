@@ -233,8 +233,10 @@ abstract contract BaseL2 is Test, TestHashes {
         for (uint256 i = 0; i < 2; i++) {
             vm.prank(caller);
             (bool ok, bytes memory err) = proxyAddr.call{value: value, gas: attachedGas}(data);
-            require(!ok && bytes4(err) == EEZL2.EntryNotFound.selector, "probe: expected EntryNotFound");
-            assembly {
+            require(
+                !ok && err.length == 68 && bytes4(err) == EEZL2.EntryNotFound.selector, "probe: expected EntryNotFound"
+            );
+            assembly ("memory-safe") {
                 g := mload(add(err, 0x44))
             }
         }

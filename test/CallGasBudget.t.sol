@@ -207,7 +207,7 @@ contract CallGasBudgetTest is Test, TestHashes {
     }
 
     function _identity(CrossChainCall memory c) internal pure returns (bytes32) {
-        return _ccHash(c.isStatic, SOURCE, 1, TARGET, 2, c.value, c.data);
+        return _ccHash(c.isStatic, c.sourceAddress, c.sourceRollupId, c.targetAddress, 2, c.value, c.data);
     }
 
     function testFuzz_ActualL2LoopMatchesProxyBudgetOrShortage(uint32 budget, bool isStatic) public {
@@ -222,6 +222,16 @@ contract CallGasBudgetTest is Test, TestHashes {
         assertTrue(ok);
         bytes32 actual = abi.decode(result, (bytes32));
         assertTrue(actual == executed || actual == shortage, "loop did not enforce the proxy budget");
+    }
+
+    function test_L2ValueCallWithNonemptyPayloadPassesPreflight() public {
+        CrossChainCall[] memory calls = _calls(100_000, false);
+        calls[0].targetAddress = makeAddr("value recipient");
+        calls[0].value = 1 ether;
+        calls[0].data = hex"12345678";
+        bytes32 begun = _hCallBegin(bytes32(uint256(1)), _identity(calls[0]));
+        assertEq(h.run(calls), _hCallEnd(begun, true, ""));
+        assertEq(calls[0].targetAddress.balance, 1 ether);
     }
 
     function test_ActualStaticLoopRejectsShortage() public {
@@ -241,6 +251,14 @@ contract CallGasBudgetTest is Test, TestHashes {
         calls[0].revertNextNCalls = 1;
         bytes32 resumed = _hCallEnd(_hCallBegin(shortage, _identity(calls[1])), true, abi.encode(true));
         assertEq(h.run(calls), resumed, "span transports marker; parent array continues");
+    }
+}
+
+contract L1PreflightProbe is EEZ {
+    constructor() EEZ(address(0xCAFE)) {}
+
+    function accepts(uint64 cap) external view returns (bool) {
+        return _hasEnoughCallGas(cap, 128, 1 ether);
     }
 }
 
@@ -267,6 +285,28 @@ contract CallGasBudgetL1Test is Base {
         entries[0].rollingHash = _hCallEnd(_hCallBegin(entries[0].rollingHash, identity), true, abi.encode(true));
         _postBatchAutoTransient(r, entries);
         assertEq(_getRollupState(r.id), keccak256("next"));
+    }
+
+    function test_ZeroCapBypassesL1PreflightBelowDispatchBudget() public {
+        L1PreflightProbe probe = new L1PreflightProbe();
+        assertFalse(probe.accepts{gas: 8_000}(1));
+        assertTrue(probe.accepts{gas: 8_000}(0));
+    }
+
+    function test_CappedValueCallUsesPayloadLengthForPreflight() public {
+        RollupHandle memory r = _makeRollup(bytes32(0));
+        _fundRollup(r.id, 1 ether);
+        address recipient = makeAddr("recipient");
+        L2ToL1Call memory c = _call(L2_SENDER, uint64(r.id), recipient, 1 ether, hex"12345678");
+        c.gas = 100_000;
+        ExecutionEntry[] memory entries = new ExecutionEntry[](1);
+        entries[0] = _shellEntry(r.id, _oneDelta(r.id, bytes32(0), keccak256("next"), -1 ether));
+        entries[0].l2ToL1Calls = _oneCall(c);
+        bytes32 identity = _ccHash(false, L2_SENDER, uint64(r.id), recipient, 0, 1 ether, c.data);
+        entries[0].rollingHash = _oneCallHash(entries[0].rollupUpdates, bytes32(0), identity, true, "");
+        _postBatchAutoTransient(r, entries);
+        assertEq(recipient.balance, 1 ether);
+        assertEq(_getRollupEtherBalance(r.id), 0);
     }
 
     function test_L1StaticLookupUsesProxyBudget() public {

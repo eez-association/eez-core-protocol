@@ -417,8 +417,8 @@ contract TableGenerator is TestHashes {
 
         ctx.frameRows.pop();
         if (node.success) {
+            _sealRow(execChain, rowIdx, ctx.liveHash, true, node.returnData);
             ctx.liveHash = _hNestedEnd(ctx.liveHash);
-            _sealRow(execChain, rowIdx, bytes32(0), true, node.returnData);
         } else {
             // REVERTED frame: the mini-entry hash is checked, then the terminal revert
             // rolls the host hash (and cursor) back to the fire point.
@@ -887,13 +887,13 @@ contract TableGenerator is TestHashes {
         Ctx storage ctx = _ctx[chain];
         if (ctx.hostIsL1) {
             ExpectedL1ToL2Call storage row = _l1Entries[ctx.hostEntry].expectedL1ToL2Calls[rowIdx];
-            row.revertedOrStaticRollingHash = subHash;
+            row.rollingHash = subHash;
             row.success = success;
             row.returnData = returnData;
         } else {
             ExpectedOutgoingCrossChainCall storage row2 =
                 _unitEntries[ctx.hostUnit][ctx.hostEntry].expectedOutgoingCalls[rowIdx];
-            row2.revertedOrStaticRollingHash = subHash;
+            row2.rollingHash = subHash;
             row2.success = success;
             row2.returnData = returnData;
         }

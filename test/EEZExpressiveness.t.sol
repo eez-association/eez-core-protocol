@@ -3,6 +3,7 @@ pragma solidity ^0.8.28;
 
 import {Base} from "./Base.t.sol";
 import {BaseL2} from "./BaseL2.t.sol";
+import {EEZ} from "../src/EEZ.sol";
 import {EEZBase} from "../src/base/EEZBase.sol";
 import {
     ExecutionEntry,
@@ -85,6 +86,65 @@ contract GasSensitiveStaticRead {
     }
 }
 
+/// @notice Remote side of the parent-rollback example: `f()` calls back `getAmount()` and returns it.
+interface IRemoteAmount {
+    function f() external returns (uint256);
+}
+
+/// @notice Asks the remote for the amount twice. The first payment reverts after receiving the answer
+///         (rolling back that nested call); the second credits the answer it receives.
+contract NestedPaymentBatch {
+    error FailedAfterward(uint256 answer);
+
+    address public immutable remote;
+    uint256 public amount;
+    uint256 public credit;
+    bytes public firstRevert;
+
+    constructor(address remote_) {
+        remote = remote_;
+    }
+
+    function getAmount() external view returns (uint256) {
+        return amount;
+    }
+
+    function batch() external {
+        amount = 100;
+        try this.onePayment(true) {}
+        catch (bytes memory reason) {
+            firstRevert = reason;
+        }
+        amount = 5;
+        this.onePayment(false);
+    }
+
+    function onePayment(bool failAfterward) external {
+        uint256 answer = IRemoteAmount(remote).f();
+        if (failAfterward) revert FailedAfterward(answer);
+        credit += answer;
+    }
+
+    /// @notice Returns the remote answer, so it reaches the outer call's result.
+    function relay() external returns (uint256) {
+        amount = 5;
+        return IRemoteAmount(remote).f();
+    }
+
+    /// @notice Calls the remote inside a frame that then reverts, erasing that frame's effects.
+    function tryProbe() external {
+        try this.probeThenRevert() {} catch {}
+    }
+
+    function probeThenRevert() external {
+        (bool ok,) = remote.call(abi.encodeCall(IRemoteAmount.f, ()));
+        revert FailedAfterward(ok ? 1 : 0);
+    }
+}
+
+/// @dev Remote address whose proxy the application calls in the parent-rollback example.
+address constant REMOTE_AMOUNT = address(0xF00D);
+
 /// @notice Characterization tests: these assert current representational limitations,
 ///         not desired support or acceptance by a production prover.
 contract EEZExpressivenessL2Test is BaseL2 {
@@ -146,7 +206,7 @@ contract EEZExpressivenessL2Test is BaseL2 {
         assertEq(manager.entryIndex(), 0);
     }
 
-    function test_TopLevelRevertedCallCannotReachSuccessCandidateAfterLocalWrite() public {
+    function test_TopLevelRevertedCallReachesSuccessCandidateAfterLocalWrite() public {
         address gate = address(new RemoteRateGate());
         address proxy = manager.createCrossChainProxy(gate, REMOTE_ROLLUP_ID);
         bytes memory data = abi.encodeCall(RemoteRateGate.run, ());
@@ -171,19 +231,11 @@ contract EEZExpressivenessL2Test is BaseL2 {
 
         rate = 2;
         (ok, result) = proxy.call(data);
-        assertFalse(ok, "matching reverted row blocks the success candidate");
-        assertEq(result, abi.encodeWithSelector(EEZBase.RollingHashMismatch.selector));
-        assertEq(manager.entryIndex(), 0);
-
-        // The success candidate itself is valid for rate 2. Removing the earlier row
-        // makes it reachable, but a table reload cannot happen inside the original flow.
-        _loadSingle(entries[1]);
-        (ok, result) = proxy.call(data);
         assertTrue(ok);
         assertEq(result, abi.encode(uint256(2)));
     }
 
-    function test_NestedRevertedCallCannotReachSuccessCandidateAfterLocalWrite() public {
+    function test_NestedRevertedCallReachesSuccessCandidateAfterLocalWrite() public {
         address gate = address(new RemoteRateGate());
         address proxy = manager.createCrossChainProxy(gate, REMOTE_ROLLUP_ID);
         RetryRateCaller caller = new RetryRateCaller(proxy);
@@ -205,14 +257,20 @@ contract EEZExpressivenessL2Test is BaseL2 {
             entry.expectedOutgoingCalls[i].incomingCalls = callbacks;
             entry.expectedOutgoingCalls[i].success = i == 1;
         }
-        entry.expectedOutgoingCalls[0].revertedOrStaticRollingHash = _hCallEnd(
+        entry.expectedOutgoingCalls[0].rollingHash = _hCallEnd(
             _hCallBegin(_hNestedBegin(fireHash, innerHash), _incomingCallHash(callbacks[0])),
             true,
             abi.encode(uint256(1))
         );
         entry.expectedOutgoingCalls[0].returnData =
             abi.encodeWithSelector(RemoteRateGate.RateNotReady.selector, uint256(1));
-        entry.expectedOutgoingCalls[1].returnData = abi.encode(uint256(2));
+        bytes memory correctAnswer = abi.encode(uint256(2));
+        bytes32 checkpoint = _hCallEnd(
+            _hCallBegin(_hNestedBegin(fireHash, innerHash), _incomingCallHash(callbacks[0])), true, correctAnswer
+        );
+        entry.expectedOutgoingCalls[1].returnData = correctAnswer;
+        entry.expectedOutgoingCalls[1].rollingHash = checkpoint;
+        entry.rollingHash = _hCallEnd(_hNestedEnd(checkpoint), true, "");
         L2Entry[] memory entries = new L2Entry[](1);
         entries[0] = entry;
         vm.prank(SYSTEM_ADDRESS);
@@ -220,12 +278,12 @@ contract EEZExpressivenessL2Test is BaseL2 {
 
         assertFalse(caller.firstSucceeded());
         assertEq(caller.firstResult(), entry.expectedOutgoingCalls[0].returnData);
-        assertFalse(caller.retrySucceeded());
-        assertEq(caller.retryResult(), abi.encodeWithSelector(EEZBase.RollingHashMismatch.selector));
+        assertTrue(caller.retrySucceeded());
+        assertEq(caller.retryResult(), correctAnswer);
         assertEq(caller.rate(), 2);
     }
 
-    function test_ParentRevertMakesSuccessfulCallRetryReuseOldRow() public {
+    function test_ParentRevertAllowsSuccessfulCallRetry() public {
         address remote = address(new RemoteRateEcho());
         bytes memory data = abi.encodeCall(RemoteRateEcho.run, ());
         rate = 1;
@@ -254,12 +312,61 @@ contract EEZExpressivenessL2Test is BaseL2 {
         assertEq(manager.entryIndex(), 0, "parent revert undoes a successful consumption");
         rate = 2;
         (ok, result) = proxy.call(data);
-        assertFalse(ok);
-        assertEq(result, abi.encodeWithSelector(EEZBase.RollingHashMismatch.selector));
-        _loadSingle(entries[1]);
-        (ok, result) = proxy.call(data);
         assertTrue(ok);
         assertEq(result, abi.encode(uint256(2)));
+    }
+
+    /// @dev Parent-rollback example on L2: two successful nested rows share one key (R100, R5). The
+    ///      first payment validates R100 and then reverts; after the local write the retry rejects R100
+    ///      by its checkpoint and validates R5. `reversed` lists R5 first.
+    function _runNestedAnswerAfterParentRollback(bool reversed) internal {
+        address proxy = manager.createCrossChainProxy(REMOTE_AMOUNT, REMOTE_ROLLUP_ID);
+        NestedPaymentBatch app = new NestedPaymentBatch(proxy);
+        CrossChainCall memory outer =
+            _cc(address(app), 0, abi.encodeCall(NestedPaymentBatch.batch, ()), address(0xA11CE), REMOTE_ROLLUP_ID);
+        bytes32 key = _incomingCallHash(outer);
+        bytes32 fireHash = _hCallBegin(_hEntryBeginL2(key), key);
+        bytes32 innerHash = _ccHash(
+            false, address(app), TEST_ROLLUP_ID, REMOTE_AMOUNT, REMOTE_ROLLUP_ID, 0, abi.encodeCall(IRemoteAmount.f, ())
+        );
+        CrossChainCall[] memory callbacks = new CrossChainCall[](1);
+        callbacks[0] =
+            _cc(address(app), 0, abi.encodeCall(NestedPaymentBatch.getAmount, ()), REMOTE_AMOUNT, REMOTE_ROLLUP_ID);
+        callbacks[0].isStatic = true;
+        bytes32 callbackStart = _hCallBegin(_hNestedBegin(fireHash, innerHash), _incomingCallHash(callbacks[0]));
+
+        L2Entry memory entry = _buildSimpleEntry(key, outer, "", bytes32(0));
+        entry.expectedOutgoingCalls = new ExpectedOutgoingCrossChainCall[](2);
+        uint256[2] memory answers = reversed ? [uint256(5), 100] : [uint256(100), 5];
+        for (uint256 i; i < 2; i++) {
+            entry.expectedOutgoingCalls[i].expectedOutgoingHash = _expectedOutgoingHash(innerHash, fireHash);
+            entry.expectedOutgoingCalls[i].incomingCalls = callbacks;
+            entry.expectedOutgoingCalls[i].rollingHash = _hCallEnd(callbackStart, true, abi.encode(answers[i]));
+            entry.expectedOutgoingCalls[i].success = true;
+            entry.expectedOutgoingCalls[i].returnData = abi.encode(answers[i]);
+        }
+        // Only the second payment's nested call survives: it read 5.
+        entry.rollingHash = _hCallEnd(_hNestedEnd(_hCallEnd(callbackStart, true, abi.encode(uint256(5)))), true, "");
+        L2Entry[] memory entries = new L2Entry[](1);
+        entries[0] = entry;
+        vm.prank(SYSTEM_ADDRESS);
+        manager.executeIncomingCrossChainCall(entries, new StaticExecutionEntryL2[](0));
+
+        assertEq(
+            app.firstRevert(),
+            abi.encodeWithSelector(NestedPaymentBatch.FailedAfterward.selector, uint256(100)),
+            "first attempt receives 100"
+        );
+        assertEq(app.credit(), 5, "retry credits only 5");
+        assertEq(app.amount(), 5);
+    }
+
+    function test_NestedAnswerAfterParentRollbackUsesCurrentState() public {
+        _runNestedAnswerAfterParentRollback(false);
+    }
+
+    function test_NestedAnswerAfterParentRollbackUsesCurrentState_Reversed() public {
+        _runNestedAnswerAfterParentRollback(true);
     }
 
     function expensiveRate() external view returns (uint256) {
@@ -407,7 +514,7 @@ contract EEZExpressivenessL1Test is Base {
         assertEq(_getRollupState(r.id), bytes32(0));
     }
 
-    function test_TopLevelRevertedCallCannotReachSuccessCandidateAfterLocalWrite() public {
+    function test_TopLevelRevertedCallReachesSuccessCandidateAfterLocalWrite() public {
         RollupHandle memory r = _makeRollup(bytes32(0));
         address gate = address(new RemoteRateGate());
         address proxy = rollups.createCrossChainProxy(gate, uint64(r.id));
@@ -437,19 +544,11 @@ contract EEZExpressivenessL1Test is Base {
         assertEq(_getRollupState(r.id), bytes32(0));
         rate = 2;
         (ok, result) = proxy.call(data);
-        assertFalse(ok);
-        assertEq(result, abi.encodeWithSelector(EEZBase.RollingHashMismatch.selector));
-        assertEq(_getRollupState(r.id), bytes32(0));
-
-        ExecutionEntry[] memory replacement = new ExecutionEntry[](1);
-        replacement[0] = entries[1];
-        _postBatchOne(r, replacement, _emptyStaticEntries(), 0, 0);
-        (ok, result) = proxy.call(data);
         assertTrue(ok);
         assertEq(result, abi.encode(uint256(2)));
     }
 
-    function test_NestedRevertedCallCannotReachSuccessCandidateAfterLocalWrite() public {
+    function test_NestedRevertedCallReachesSuccessCandidateAfterLocalWrite() public {
         RollupHandle memory r = _makeRollup(bytes32(0));
         address gate = address(new RemoteRateGate());
         address proxy = rollups.createCrossChainProxy(gate, uint64(r.id));
@@ -474,18 +573,169 @@ contract EEZExpressivenessL1Test is Base {
         }
         bytes memory expectedRevert = abi.encodeWithSelector(RemoteRateGate.RateNotReady.selector, uint256(1));
         entries[0].expectedL1ToL2Calls[0].returnData = expectedRevert;
-        entries[0].expectedL1ToL2Calls[0].revertedOrStaticRollingHash =
+        entries[0].expectedL1ToL2Calls[0].rollingHash =
             _hCallEnd(_hCallBegin(_hNestedBegin(fireHash, innerHash), callbackHash), true, abi.encode(uint256(1)));
-        entries[0].expectedL1ToL2Calls[1].returnData = abi.encode(uint256(2));
+        bytes memory correctAnswer = abi.encode(uint256(2));
+        bytes32 checkpoint =
+            _hCallEnd(_hCallBegin(_hNestedBegin(fireHash, innerHash), callbackHash), true, correctAnswer);
+        entries[0].expectedL1ToL2Calls[1].returnData = correctAnswer;
+        entries[0].expectedL1ToL2Calls[1].rollingHash = checkpoint;
+        entries[0].rollingHash = _hCallEnd(_hNestedEnd(checkpoint), true, "");
         _postBatchOne(r, entries, _emptyStaticEntries(), 1, 0);
         assertFalse(caller.firstSucceeded());
         assertEq(caller.firstResult(), expectedRevert);
-        assertFalse(caller.retrySucceeded());
-        assertEq(caller.retryResult(), abi.encodeWithSelector(EEZBase.RollingHashMismatch.selector));
+        assertTrue(caller.retrySucceeded());
+        assertEq(caller.retryResult(), correctAnswer);
         assertEq(caller.rate(), 2);
     }
 
-    function test_ParentRevertMakesSuccessfulCallRetryReuseOldRow() public {
+    /// @dev Parent-rollback example on L1: two successful nested rows share one key (R100, R5). The
+    ///      first payment validates R100 and then reverts; after the local write the retry rejects R100
+    ///      by its checkpoint and validates R5. `reversed` lists R5 first.
+    function _runNestedAnswerAfterParentRollback(bool reversed) internal {
+        RollupHandle memory r = _makeRollup(bytes32(0));
+        uint64 rid = uint64(r.id);
+        address proxy = rollups.createCrossChainProxy(REMOTE_AMOUNT, rid);
+        NestedPaymentBatch app = new NestedPaymentBatch(proxy);
+        bytes memory outerData = abi.encodeCall(NestedPaymentBatch.batch, ());
+        bytes memory getAmount = abi.encodeCall(NestedPaymentBatch.getAmount, ());
+
+        ExecutionEntry[] memory entries = new ExecutionEntry[](1);
+        entries[0] = _shellEntry(r.id, _oneDelta(r.id, bytes32(0), keccak256("committed"), 0));
+        entries[0].l2ToL1Calls = _oneCall(_call(address(0xA11CE), rid, address(app), 0, outerData));
+        bytes32 fireHash = _hCallBegin(
+            _hEntryBegin(entries[0].rollupUpdates, bytes32(0)),
+            _ccHash(false, address(0xA11CE), rid, address(app), 0, 0, outerData)
+        );
+        bytes32 innerHash = _ccHash(false, address(app), 0, REMOTE_AMOUNT, rid, 0, abi.encodeCall(IRemoteAmount.f, ()));
+        bytes32 callbackStart = _hCallBegin(
+            _hNestedBegin(fireHash, innerHash), _ccHash(true, REMOTE_AMOUNT, rid, address(app), 0, 0, getAmount)
+        );
+
+        entries[0].expectedL1ToL2Calls = new ExpectedL1ToL2Call[](2);
+        uint256[2] memory answers = reversed ? [uint256(5), 100] : [uint256(100), 5];
+        for (uint256 i; i < 2; i++) {
+            ExpectedL1ToL2Call memory row = entries[0].expectedL1ToL2Calls[i];
+            row.expectedL1toL2Hash = _expectedL1toL2Hash(innerHash, fireHash);
+            row.l2ToL1Calls = _oneCall(_staticCall(REMOTE_AMOUNT, rid, address(app), getAmount));
+            row.rollingHash = _hCallEnd(callbackStart, true, abi.encode(answers[i]));
+            row.success = true;
+            row.returnData = abi.encode(answers[i]);
+        }
+        // Only the second payment's nested call survives: it read 5.
+        entries[0].rollingHash =
+            _hCallEnd(_hNestedEnd(_hCallEnd(callbackStart, true, abi.encode(uint256(5)))), true, "");
+        _postBatchOne(r, entries, _emptyStaticEntries(), 1, 0);
+
+        assertEq(
+            app.firstRevert(),
+            abi.encodeWithSelector(NestedPaymentBatch.FailedAfterward.selector, uint256(100)),
+            "first attempt receives 100"
+        );
+        assertEq(app.credit(), 5, "retry credits only 5");
+        assertEq(_getRollupState(r.id), keccak256("committed"), "entry commits");
+    }
+
+    function test_NestedAnswerAfterParentRollbackUsesCurrentState() public {
+        _runNestedAnswerAfterParentRollback(false);
+    }
+
+    function test_NestedAnswerAfterParentRollbackUsesCurrentState_Reversed() public {
+        _runNestedAnswerAfterParentRollback(true);
+    }
+
+    /// @dev Immediate L2Tx entry calling `app.relay()`, with one nested row on the `f()` key whose
+    ///      checkpoint covers the callback reading 5 and whose saved answer is `savedAnswer`. The
+    ///      entry's hash is the honest one: the app returns 5.
+    function _relayEntry(
+        RollupHandle memory r,
+        NestedPaymentBatch app,
+        uint256 savedAnswer
+    )
+        internal
+        view
+        returns (ExecutionEntry[] memory entries)
+    {
+        uint64 rid = uint64(r.id);
+        bytes memory outerData = abi.encodeCall(NestedPaymentBatch.relay, ());
+        bytes memory getAmount = abi.encodeCall(NestedPaymentBatch.getAmount, ());
+        entries = new ExecutionEntry[](1);
+        entries[0] = _shellEntry(r.id, _oneDelta(r.id, bytes32(0), keccak256("committed"), 0));
+        entries[0].l2ToL1Calls = _oneCall(_call(address(0xA11CE), rid, address(app), 0, outerData));
+        bytes32 fireHash = _hCallBegin(
+            _hEntryBegin(entries[0].rollupUpdates, bytes32(0)),
+            _ccHash(false, address(0xA11CE), rid, address(app), 0, 0, outerData)
+        );
+        bytes32 innerHash = _ccHash(false, address(app), 0, REMOTE_AMOUNT, rid, 0, abi.encodeCall(IRemoteAmount.f, ()));
+        bytes32 checkpoint = _hCallEnd(
+            _hCallBegin(
+                _hNestedBegin(fireHash, innerHash), _ccHash(true, REMOTE_AMOUNT, rid, address(app), 0, 0, getAmount)
+            ),
+            true,
+            abi.encode(uint256(5))
+        );
+        entries[0].expectedL1ToL2Calls = new ExpectedL1ToL2Call[](1);
+        entries[0].expectedL1ToL2Calls[0] = ExpectedL1ToL2Call({
+            expectedL1toL2Hash: _expectedL1toL2Hash(innerHash, fireHash),
+            l2ToL1Calls: _oneCall(_staticCall(REMOTE_AMOUNT, rid, address(app), getAmount)),
+            rollingHash: checkpoint,
+            success: true,
+            returnData: abi.encode(savedAnswer)
+        });
+        entries[0].rollingHash = _hCallEnd(_hNestedEnd(checkpoint), true, abi.encode(uint256(5)));
+    }
+
+    /// @notice A row with the right checkpoint but a wrong saved answer validates (the answer is not
+    ///         folded). When the app returns that answer, the outer `CALL_END` exposes it and the
+    ///         entry fails its hash check.
+    function test_WrongSavedAnswerFailsOuterHashWhenReturned() public {
+        _postAppEntry(true, 100, true);
+    }
+
+    /// @notice Control: with the right saved answer the same entry commits.
+    function test_RightSavedAnswerCommitsWhenReturned() public {
+        assertEq(_getRollupState(_postAppEntry(true, 5, false)), keccak256("committed"));
+    }
+
+    /// @notice A nested miss inside a frame that then reverts is erased with that frame: the
+    ///         entry's hash has no `CALL_NOT_FOUND`, and the entry commits.
+    function test_NestedMissErasedByEnclosingRevert() public {
+        assertEq(_getRollupState(_postAppEntry(false, 0, false)), keccak256("committed"));
+    }
+
+    /// @dev Posts a new rollup's immediate entry calling a new app: `_relayEntry(savedAnswer)` when
+    ///      `relay`, otherwise `_probeEntry`. `rejected` expects the post to revert. Returns the rollup id.
+    function _postAppEntry(bool relay, uint256 savedAnswer, bool rejected) internal returns (uint256 rollupId) {
+        RollupHandle memory r = _makeRollup(bytes32(0));
+        NestedPaymentBatch app = new NestedPaymentBatch(rollups.createCrossChainProxy(REMOTE_AMOUNT, uint64(r.id)));
+        ExecutionEntry[] memory entries = relay ? _relayEntry(r, app, savedAnswer) : _probeEntry(r, app);
+        if (rejected) vm.expectRevert(EEZ.AllImmediateL2TxsFailed.selector);
+        _postBatchOne(r, entries, _emptyStaticEntries(), 1, 0);
+        return r.id;
+    }
+
+    /// @dev Immediate L2Tx entry calling `app.tryProbe()` with no nested rows; its hash has no miss marker.
+    function _probeEntry(
+        RollupHandle memory r,
+        NestedPaymentBatch app
+    )
+        internal
+        pure
+        returns (ExecutionEntry[] memory entries)
+    {
+        uint64 rid = uint64(r.id);
+        bytes memory outerData = abi.encodeCall(NestedPaymentBatch.tryProbe, ());
+        entries = new ExecutionEntry[](1);
+        entries[0] = _shellEntry(r.id, _oneDelta(r.id, bytes32(0), keccak256("committed"), 0));
+        entries[0].l2ToL1Calls = _oneCall(_call(address(0xA11CE), rid, address(app), 0, outerData));
+        bytes32 fireHash = _hCallBegin(
+            _hEntryBegin(entries[0].rollupUpdates, bytes32(0)),
+            _ccHash(false, address(0xA11CE), rid, address(app), 0, 0, outerData)
+        );
+        entries[0].rollingHash = _hCallEnd(fireHash, true, "");
+    }
+
+    function test_ParentRevertAllowsSuccessfulCallRetry() public {
         RollupHandle memory r = _makeRollup(bytes32(0));
         address remote = address(new RemoteRateEcho());
         address proxy = rollups.createCrossChainProxy(remote, uint64(r.id));
@@ -511,12 +761,6 @@ contract EEZExpressivenessL1Test is Base {
         assertEq(result, abi.encodeWithSelector(ParentRevertedAfterSuccess.selector, uint256(1)));
         assertEq(_getRollupState(r.id), bytes32(0), "parent revert restores the original root");
         rate = 2;
-        (ok, result) = proxy.call(data);
-        assertFalse(ok);
-        assertEq(result, abi.encodeWithSelector(EEZBase.RollingHashMismatch.selector));
-        ExecutionEntry[] memory replacement = new ExecutionEntry[](1);
-        replacement[0] = entries[1];
-        _postBatchOne(r, replacement, _emptyStaticEntries(), 0, 0);
         (ok, result) = proxy.call(data);
         assertTrue(ok);
         assertEq(result, abi.encode(uint256(2)));

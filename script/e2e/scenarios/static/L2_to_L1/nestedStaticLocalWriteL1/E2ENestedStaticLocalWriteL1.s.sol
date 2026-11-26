@@ -208,7 +208,7 @@ abstract contract NestedStaticLocalWriteL1Actions is Script {
             e.expectedL1ToL2Calls[i] = ExpectedL1ToL2Call({
                 expectedL1toL2Hash: expectedL1toL2Hash(_quoteHash(a), rh),
                 l2ToL1Calls: _l1Callbacks(a),
-                revertedOrStaticRollingHash: _callbackHash(i + 1),
+                rollingHash: _callbackHash(i + 1),
                 success: true,
                 returnData: _quoteResult(i + 1)
             });
@@ -233,7 +233,7 @@ abstract contract NestedStaticLocalWriteL1Actions is Script {
             e.expectedOutgoingCalls[i] = ExpectedOutgoingCrossChainCall({
                 expectedOutgoingHash: expectedL1toL2Hash(_rateHash(a), rh),
                 incomingCalls: new CrossChainCall[](0),
-                revertedOrStaticRollingHash: bytes32(0),
+                rollingHash: bytes32(0),
                 success: true,
                 returnData: abi.encode(_rateAt(i))
             });

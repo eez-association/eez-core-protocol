@@ -256,7 +256,7 @@ abstract contract GasFixture is Base {
         return ExpectedL1ToL2Call({
             expectedL1toL2Hash: keccak256("steady-nested"),
             l2ToL1Calls: new L2ToL1Call[](0),
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: bytes32(0),
             success: true,
             returnData: abi.encode(uint256(1))
         });
@@ -494,7 +494,7 @@ abstract contract GasFixture is Base {
                 expected[ei++] = ExpectedL1ToL2Call({
                     expectedL1toL2Hash: _expectedL1toL2Hash(nestedCch, fireHash),
                     l2ToL1Calls: new L2ToL1Call[](0),
-                    revertedOrStaticRollingHash: bytes32(0),
+                    rollingHash: _hNestedBegin(fireHash, nestedCch),
                     success: true,
                     returnData: abi.encode(uint256(1))
                 });

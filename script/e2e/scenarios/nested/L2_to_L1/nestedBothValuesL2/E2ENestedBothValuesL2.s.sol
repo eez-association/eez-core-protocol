@@ -137,11 +137,12 @@ abstract contract ValueActions is Script {
         nested[0] = ExpectedL1ToL2Call({
             expectedL1toL2Hash: expectedL1toL2Hash(_hash(1, alice), rh),
             l2ToL1Calls: _calls1(2, alice),
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: bytes32(0),
             success: true,
             returnData: abi.encode(uint256(10))
         });
         rh = RollingHashBuilder.appendNestedBegin(rh, _hash(1, alice));
+        nested[0].rollingHash = rh;
         rh = RollingHashBuilder.appendNestedEnd(rh);
         rh = RollingHashBuilder.appendCallEnd(rh, true, abi.encode(uint256(20)));
         entries = new ExecutionEntry[](1);

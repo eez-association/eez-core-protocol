@@ -294,6 +294,11 @@ contract DslScenarios is DslScenarioBase {
         );
     }
 
+    function test_Dsl_DirectL2CallErasedBySourceRollback() public {
+        runDsl("L2_A snapshot\nL2_A call L2_B\nreturn\nrevert\n");
+        assertEq(dslTarget[L2B].execCount(), 0);
+    }
+
     function test_Dsl_NestedRollbackAcrossChains() public {
         runDsl("L2_A snapshot\nL2_A call L1\nsnapshot\nL1 call L2_B\nreturn\nrevert\nreturn\nrevert\n");
     }

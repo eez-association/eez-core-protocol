@@ -245,7 +245,7 @@ entries = [{
     expectedL1ToL2Calls = [{                      // unified reentrant table: SUCCESS row
         expectedL1toL2Hash        = H( cch_nested, h1 ),  // position key: fired right after CALL_BEGIN
         l2ToL1Calls               = [],           // the frame has no sub-calls of its own
-        revertedOrStaticRollingHash = 0x0,
+        rollingHash               = h2,           // checkpoint: after NESTED_BEGIN + sub-calls
         success                   = true,
         returnData                = "dsl.ret#1",  // L2_A's pre-computed callback result
     }],
@@ -317,7 +317,7 @@ entries = [{
     expectedL1ToL2Calls = [{                      // STATIC row, static-kind key
         expectedL1toL2Hash        = H( cch_read_static, h1 ),  // position key: fired inside the call
         l2ToL1Calls               = [],
-        revertedOrStaticRollingHash = 0x0,        // untagged accumulator of 0 sub-calls
+        rollingHash               = 0x0,          // untagged accumulator of 0 sub-calls
         success                   = true,
         returnData                = "dsl.ret#1",  // the pre-computed L2_A read result
     }],
@@ -392,7 +392,7 @@ entries = [{
     expectedL1ToL2Calls = [{                      // STATIC row: the sub-read of A
         expectedL1toL2Hash        = H( cch_sub_static, h1 ),  // fired right after CALL_BEGIN
         l2ToL1Calls               = [],
-        revertedOrStaticRollingHash = 0x0,
+        rollingHash               = 0x0,          // untagged accumulator of 0 sub-calls
         success                   = true,
         returnData                = "dsl.ret#1",  // A's cached sub-read result
     }],
@@ -435,7 +435,7 @@ entries = [{
     expectedL1ToL2Calls = [{                      // REVERTED row
         expectedL1toL2Hash        = H( cch_toB, h1 ),  // position key: fired inside the root call
         l2ToL1Calls               = [],           // the failing frame's own sub-calls
-        revertedOrStaticRollingHash = f1,         // the expected frame hash (see branch below)
+        rollingHash               = f1,           // checkpoint: the expected frame hash (see branch below)
         success                   = false,
         returnData                = "dsl.fail#1", // the revert payload L1 catches
     }],
@@ -443,7 +443,7 @@ entries = [{
         h0 = H( H( H(0, A, G_A), B, G_B ), 0x0 )  // seed: BOTH pins, then proxyEntryHash
         h1 = H( h0, 1, cch_root )                 // 1 = CALL_BEGIN — the A→L1 root call
         ├─ f1 = H( h1, 3, cch_toB )               // 3 = NESTED_BEGIN — the frame that REVERTS:
-        │       f1 is checked == revertedOrStaticRollingHash, then the revert DISCARDS the branch
+        │       f1 is checked == the row's rollingHash, then the revert DISCARDS the branch
         h2 = H( h1, 2, true, "dsl.ret#0" )        // 2 = CALL_END — chains from h1, not f1
     success             = true,
     returnData          = "",
@@ -453,7 +453,7 @@ immediateEntryCount = 1
 ```
 
 The `success = false` row runs as a mini-entry: fold `NESTED_BEGIN`, run the
-(empty) sub-array, check the live hash against `revertedOrStaticRollingHash`,
+(empty) sub-array, check the live hash against the row's `rollingHash`,
 then revert with `returnData`. The revert rolls the host's hash and cursor
 back to the fire point, so the final `rollingHash` looks as if the frame never
 happened — the row itself is the only proof it did. Note B still appears in
@@ -494,7 +494,7 @@ entries = [{
     expectedL1ToL2Calls = [{                      // the nested L1→L2_B hop inside call 2
         expectedL1toL2Hash        = H( cch_toB, h3 ),  // position key: fired inside call 2's span
         l2ToL1Calls               = [],
-        revertedOrStaticRollingHash = 0x0,
+        rollingHash               = h4,           // checkpoint: after NESTED_BEGIN + sub-calls
         success                   = true,
         returnData                = "dsl.ret#2",
     }],
@@ -547,7 +547,7 @@ entries = [{
             sourceAddress: target_B, sourceRollupId: B,
             targetAddress: target_L1, value: 0, data: cbBData,
         }],
-        revertedOrStaticRollingHash = 0x0,
+        rollingHash               = h4,           // checkpoint: after NESTED_BEGIN + the B→L1 sub-call
         success                   = true,
         returnData                = "dsl.ret#2",  // L2_B's pre-computed return
     }],
@@ -594,7 +594,7 @@ entries = [{
     expectedL1ToL2Calls = [{                      // SUCCESS row: the L1→L2_B hop inside the span
         expectedL1toL2Hash        = H( cch_toB, h1 ),  // position key: fired right after CALL_BEGIN
         l2ToL1Calls               = [],
-        revertedOrStaticRollingHash = 0x0,
+        rollingHash               = h2,           // checkpoint: after NESTED_BEGIN + sub-calls
         success                   = true,         // the hop SUCCEEDS — the span revert is separate
         returnData                = "dsl.ret#1",
     }],

@@ -302,7 +302,7 @@ abstract contract MCNActions {
         nested[0] = ExpectedOutgoingCrossChainCall({
             expectedOutgoingHash: expectedL1toL2Hash(innerCounterL1, rhFire),
             incomingCalls: noL2Calls(),
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: RollingHashBuilder.appendNestedBegin(rhFire, innerCounterL1),
             success: true,
             returnData: abi.encode(n)
         });

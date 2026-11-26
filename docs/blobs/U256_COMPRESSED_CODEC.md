@@ -51,7 +51,7 @@ integer of the next `N` bytes.
 - `0x20` + 32 bytes → any full-width word (the universal fallback)
 
 Since `N` reaches 32, **every** value is encodable as a literal. The scientific
-family is therefore a pure optimization, used only when it is shorter.
+family is chosen when it is shorter or ties a literal in length (§4). This proposed codec is separate from version 00, which uses fixed-width uint256 fields.
 
 ### 2.2 Scientific family (`33 … 252`)
 
@@ -162,7 +162,7 @@ A value can have several valid encodings (e.g. `1280 = 5·256 = 128·10`, or
 candidates it picks the one with
 
 1. the **fewest total bytes**, then
-2. **base 256 ("base-2") before base 10**, and either before a literal, then
+2. **base 256 before base 10**, and either before a literal, then
 3. the **lowest exponent** (equivalently, the largest mantissa).
 
 This gives a unique canonical form per value (handy for hashing / equality on
@@ -367,8 +367,9 @@ every `invalid` entry.
   occupying `33 … 252`; `253 … 255` (3 codes) remain reserved. `10^28` is the
   largest power-of-ten ceiling that fits in one byte of formats — `10^29` would
   need 244 scientific codes and overflow.
-- **Coverage ceiling (by design).** The ladders span exactly up to `10^28`; round
-  numbers between `~10^28` and `2^256` fall back to literals.
+- **Coverage ceiling (by design).** The exponent ranges are calibrated to `10^28`. Larger values can still have
+  scientific encodings when their mantissas fit the assigned widths (for example, `200 × 10^26`).
+  A value without a supported scientific form uses its literal encoding.
 
 ## 8. Possible extensions (reserved codes `253–255`)
 

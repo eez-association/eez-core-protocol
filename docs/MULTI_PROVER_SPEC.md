@@ -46,13 +46,13 @@ struct ProofSystemBatchPerVerificationEntries {
     uint256[] blobIndices;                                   // selects which tx-level 4844 blobs the batch consumes
     bytes callData;                                          // batch-scoped application data
     bytes[] proofs;                                          // parallel to proofSystems — one proof per PS
-    uint64 blockNumber;                                      // single L1 block the batch binds to (0 = no context, uint64.max = latest)
     bool bindMsgSenderInPublicInput;                         // true = fold msg.sender into the public input (front-run protection)
 }
 
 struct RollupIdWithProofSystems {
     uint64 rollupId;
     uint64[] proofSystemIndexes;  // indices into proofSystems[], strictly ascending; nonempty; reference manager additionally requires len >= threshold
+    bytes32 builderData;         // opaque per-rollup input to getCustomData
 }
 
 struct ExpectedRootPerRollup {
@@ -124,9 +124,13 @@ for each PS k in proofSystems:
 - `staticEntryHashes[i] = keccak256(abi.encode(batch.staticEntries[i]))` — same rationale.
 - `blobHashes[i] = blobhash(batch.blobIndices[i])` — the selected tx-level 4844 blob hashes; an index the tx carries no blob at (`blobhash == 0`) reverts `BlobNotFound(index)`.
 - `customData_r` is the opaque blob fetched per-rollup via
-  `IRollupContract.getCustomData(batch.blockNumber)` (rollup-defined L1-view commitment — the
-  reference `Rollup` returns ABI-encoded `(timestamp, blockHash)`, an empty blob for
-  `blockNumber == 0`, and reverts `BlockHashUnavailable` when the hash can't be resolved).
+  `IRollupContract.getCustomData(batch.rollupIdsWithProofSystems[r].builderData)` (rollup-defined L1-view commitment — the
+  reference `Rollup` decodes a uint64 block selector from `builderData`, rejecting larger
+  values with `UnsupportedBuilderData`). Zero returns empty bytes; uint64.max returns
+  `(block.timestamp, blockhash(block.number - 1))`; a specific recent block returns
+  `(0, blockhash(blockNumber))` or reverts `BlockHashUnavailable` if unavailable.
+  Different rollups may choose different contexts in the same batch. Only returned
+  custom data is committed; a manager must include every input/context the proof needs to distinguish.
   Each blob is hashed keyed by `rollupId_r`, and the per-rollup hash ARRAY binds into
   `sharedPublicInput`. It does NOT vary per PS, so it is shared across all `acc_k` rather than
   re-folded into each one.
@@ -165,8 +169,7 @@ mapping(uint64 rollupId => RollupVerification record) internal verificationByRol
 ### Reset on every verify
 
 `_markVerifiedBlockAndResetQueues(rid)` zeros `entryQueueLength`, `staticEntryQueueIndex`, and the consumption cursor without deleting mapping entries on
-**every** verify — including a same-block re-verify, which therefore REPLACES (does not append
-to) the prior batch's entries. Stale entries from prior blocks are unreachable anyway because
+**every** verify — including a same-block re-verify, which replaces only entries in that rollup's destination queues (no append). Joint entries stored in other rollups' queues remain eligible under their live-root checks, even if they update the re-verified rollup; see the [Settlement Model](CORE_PROTOCOL_SPEC.md#settlement-model). Stale entries from prior blocks are unreachable anyway because
 consumers gate on `lastVerifiedBlock == block.number`. Appends overwrite retained slots from index zero, and scans stop at the active bounds. Static reads do not advance `staticEntryQueueIndex`; it is the active count, not a consumption cursor.
 
 ### Routing
@@ -238,14 +241,14 @@ proven batch's array order does not impose it.
    via `IRollupContract.checkProofSystemsAndGetVkeys(subset)` — manager enforces threshold and
    returns one vkey per PS in the subset (length-checked by the registry). Then
    `_verifyProofSystemBatch(batch, verificationKeysPerRollup)` computes `sharedPublicInput`
-   (folding each rollup's `customData` via `getCustomData(batch.blockNumber)`), builds per-PS
+   (folding each rollup's `customData` via `getCustomData(batch.rollupIdsWithProofSystems[r].builderData)`), builds per-PS
    `publicInputsHash[k]`, and calls `IProofSystem.verify(proofs[k], publicInputsHash[k])` for
    each PS. A false return reverts with `InvalidProof`; a verifier revert propagates its
    original error (including reference ECDSA malformed-signature errors). Either path
    unwinds the whole batch atomically.
 5. **Mark verified-this-block** (`_markVerifiedBlockAndResetQueues(rid)` for each
    rollup): resets the rollup's queue bounds and cursor without deleting entries on every verify — a same-block
-   re-verify REPLACES (does not append to) the prior batch's entries for that rollup. Sets the
+   re-verify replaces only that rollup's destination queues (no append), not joint entries queued elsewhere. Sets the
    read gate for `executeCrossChainCall` / `executeL2Txs`.
 6. **Drain the leading immediate L2Tx run straight from calldata**: while
    `batch.entries[i].proxyEntryHash == 0` (within the immediate prefix), self-call

@@ -6,6 +6,23 @@ import {EEZ} from "../src/EEZ.sol";
 import {EEZBase} from "../src/base/EEZBase.sol";
 import {ExecutionEntry, ExpectedL1ToL2Call, L2ToL1Call, RollupUpdate} from "../src/interfaces/IEEZ.sol";
 
+/// @notice Returns a large payload, so copying and hashing it costs the caller far more gas than the
+///         1/64 it keeps across the call.
+contract LargeReturner {
+    function big() external pure returns (bytes memory) {
+        return new bytes(200_000);
+    }
+}
+
+/// @notice Records each write, to check that a rejected attempt's writes roll back.
+contract WriteRecorder {
+    uint256 public writes;
+
+    function write() external {
+        writes++;
+    }
+}
+
 contract PooledEtherBorrower {
     EEZ public immutable manager;
     address public immutable repaymentProxy;
@@ -90,7 +107,7 @@ contract EEZPooledEtherTest is Base {
             entries[0].expectedL1ToL2Calls[0] = ExpectedL1ToL2Call({
                 expectedL1toL2Hash: _expectedL1toL2Hash(nestedHash, h),
                 l2ToL1Calls: _emptyCalls(),
-                revertedOrStaticRollingHash: bytes32(0),
+                rollingHash: _hNestedBegin(h, nestedHash),
                 success: true,
                 returnData: ""
             });
@@ -264,6 +281,27 @@ contract EEZPooledEtherTest is Base {
         assertEq(address(rollups).balance, 20 ether);
     }
 
+    function test_TwoImmediateWithdrawalsUseIndependentBalances() public {
+        _fundRollup(borrowerRollup.id, 4 ether);
+        ExecutionEntry[] memory entries = new ExecutionEntry[](2);
+        uint64[2] memory ids = [uint64(lender.id), uint64(borrowerRollup.id)];
+        uint256[2] memory amounts = [uint256(10 ether), uint256(4 ether)];
+        address sink = makeAddr("withdrawal recipient");
+        for (uint256 i; i < 2; ++i) {
+            L2ToL1Call memory c = _call(L2_SENDER, ids[i], sink, amounts[i], "");
+            entries[i] = _shellEntry(ids[i], _oneDelta(ids[i], bytes32(0), NEW_ROOT, -int192(int256(amounts[i]))));
+            entries[i].l2ToL1Calls = _oneCall(c);
+            entries[i].rollingHash = _oneCallHash(entries[i].rollupUpdates, bytes32(0), _callHash(c), true, "");
+        }
+        rollups.postAndVerifyBatch(_twoRollupBatch(lender.id, borrowerRollup.id, entries, _emptyStaticEntries(), 2, 0));
+        assertEq(sink.balance, 14 ether);
+        assertEq(address(rollups).balance, 0);
+        for (uint256 i; i < 2; ++i) {
+            assertEq(_getRollupEtherBalance(ids[i]), 0);
+            assertEq(_getRollupState(ids[i]), NEW_ROOT);
+        }
+    }
+
     function test_AllowanceDoesNotLeakBetweenImmediateEntries() public {
         ExecutionEntry[] memory entries = new ExecutionEntry[](2);
         entries[0] = _immediateEntry(lender.id, bytes32(0), NEW_ROOT);
@@ -305,20 +343,210 @@ contract EEZPooledEtherTest is Base {
             );
             h = _hNestedBegin(h, nestedHash);
             h = _hCallEnd(_hCallBegin(h, _callHash(nestedCall)), true, "");
+            entries[0].expectedL1ToL2Calls[0].rollingHash = h;
             h = _hCallEnd(_hNestedEnd(h), true, "");
         }
         entries[0].rollingHash = h;
     }
 
+    /// @dev The overspending row fails its attempt, so the nested call is a miss (CALL_NOT_FOUND) and the
+    ///      entry fails its own rolling-hash check.
     function test_NestedCallCannotReuseValueAlreadyInFlight() public {
         _fundRollup(borrowerRollup.id, 10 ether);
         (ExecutionEntry[] memory entries, address sink) = _nestedSpendEntry(0, 1 ether, true);
         _postDeferred(entries);
+        vm.expectRevert(EEZBase.RollingHashMismatch.selector);
         rollups.executeL2Txs(uint64(borrowerRollup.id));
         assertEq(sink.balance, 0);
         assertEq(borrower.received(), 0);
-        assertEq(_getRollupState(borrowerRollup.id), NEW_ROOT);
+        assertEq(_getRollupState(borrowerRollup.id), bytes32(0));
         assertEq(address(rollups).balance, 20 ether);
+    }
+
+    // ── Candidate retry: any failed attempt is undone and the next matching candidate is tried ──
+
+    /// @dev Queues `candidates` (all L2Tx entries of `borrowerRollup`) behind the non-L2Tx boundary entry.
+    function _postDeferredCandidates(ExecutionEntry[] memory candidates) internal {
+        ExecutionEntry[] memory queued = new ExecutionEntry[](candidates.length + 1);
+        queued[0] = _immediateEntry(borrowerRollup.id, bytes32(0), bytes32(0));
+        queued[0].proxyEntryHash = keccak256("boundary");
+        queued[0].rollingHash = _hEntryBegin(queued[0].rollupUpdates, queued[0].proxyEntryHash);
+        for (uint256 i; i < candidates.length; ++i) {
+            queued[i + 1] = candidates[i];
+        }
+        _postBatchOne(borrowerRollup, queued, _emptyStaticEntries(), 0, 0);
+    }
+
+    /// @dev One L2Tx entry sending `amount` to `sink`, claiming `delta` for the borrower rollup.
+    function _sendEntry(
+        address sink,
+        uint256 amount,
+        int192 delta,
+        uint16 revertNextNCalls
+    )
+        internal
+        view
+        returns (ExecutionEntry memory)
+    {
+        L2ToL1Call[] memory calls = _oneCall(_call(L2_SENDER, uint64(borrowerRollup.id), sink, amount, ""));
+        calls[0].revertNextNCalls = revertNextNCalls;
+        return _plainCallsEntry(calls, delta)[0];
+    }
+
+    /// @dev Runs the L2Tx candidates and checks that only the valid one (10 ETH to `sink`) took effect.
+    function _assertValidCandidateRan(address sink) internal view {
+        assertEq(sink.balance, 10 ether);
+        assertEq(address(rollups).balance, 10 ether);
+        assertEq(_getRollupEtherBalance(borrowerRollup.id), 0);
+        assertEq(_getRollupState(borrowerRollup.id), NEW_ROOT);
+    }
+
+    function test_Retry_PastShortage() public {
+        _fundRollup(borrowerRollup.id, 10 ether);
+        address sink = makeAddr("sink");
+        ExecutionEntry[] memory candidates = new ExecutionEntry[](2);
+        candidates[0] = _sendEntry(sink, 11 ether, -11 ether, 0); // InsufficientEntryBalance
+        candidates[1] = _sendEntry(sink, 10 ether, -10 ether, 0);
+        _postDeferredCandidates(candidates);
+        rollups.executeL2Txs(uint64(borrowerRollup.id));
+        _assertValidCandidateRan(sink);
+    }
+
+    function test_Retry_PastShortageInsideRevertSpan() public {
+        _fundRollup(borrowerRollup.id, 10 ether);
+        address sink = makeAddr("sink");
+        ExecutionEntry[] memory candidates = new ExecutionEntry[](2);
+        candidates[0] = _sendEntry(sink, 11 ether, 0, 1); // UnexpectedContextRevert(InsufficientEntryBalance())
+        candidates[1] = _sendEntry(sink, 10 ether, -10 ether, 0);
+        _postDeferredCandidates(candidates);
+        rollups.executeL2Txs(uint64(borrowerRollup.id));
+        _assertValidCandidateRan(sink);
+    }
+
+    function test_Retry_PastEtherDeltaMismatch() public {
+        _fundRollup(borrowerRollup.id, 10 ether);
+        address sink = makeAddr("sink");
+        ExecutionEntry[] memory candidates = new ExecutionEntry[](2);
+        candidates[0] = _sendEntry(sink, 10 ether, 0, 0); // hash matches, wrong delta: EtherDeltaMismatch
+        candidates[1] = _sendEntry(sink, 10 ether, -10 ether, 0);
+        _postDeferredCandidates(candidates);
+        rollups.executeL2Txs(uint64(borrowerRollup.id));
+        _assertValidCandidateRan(sink);
+    }
+
+    /// @dev Queues A (its call returns 200 KB but its hash expects an empty return, so it never
+    ///      validates) and B (no calls, always validates) at queue indices 1 and 2.
+    function _postLargeReturnThenCheapCandidate() internal {
+        address target = address(new LargeReturner());
+        ExecutionEntry[] memory candidates = new ExecutionEntry[](2);
+        candidates[0] = _plainCallsEntry(
+            _oneCall(_call(L2_SENDER, uint64(borrowerRollup.id), target, 0, abi.encodeCall(LargeReturner.big, ()))), 0
+        )[0];
+        candidates[1] = _plainCallsEntry(new L2ToL1Call[](0), 0)[0];
+        _postDeferredCandidates(candidates);
+    }
+
+    /// @dev With a tight budget A's attempt runs out of gas copying the 200 KB return. The scan
+    ///      stops there, so the gas budget cannot make B run.
+    function test_Retry_OutOfGasStopsTheScan() public {
+        _postLargeReturnThenCheapCandidate();
+        vm.expectCall(
+            address(rollups), abi.encodeCall(EEZ._attemptExecuteEntry, (uint64(borrowerRollup.id), 2)), uint64(0)
+        );
+        (bool ok, bytes memory ret) =
+            address(rollups).call{gas: 3_000_000}(abi.encodeCall(EEZ.executeL2Txs, (uint64(borrowerRollup.id))));
+        assertFalse(ok);
+        assertEq(ret.length, 0, "out of gas is re-raised");
+        assertEq(_getRollupState(borrowerRollup.id), bytes32(0));
+    }
+
+    /// @dev Control: with enough gas, A completes and fails its hash check, and B runs.
+    function test_Retry_EnoughGasReachesNextCandidate() public {
+        _postLargeReturnThenCheapCandidate();
+        rollups.executeL2Txs(uint64(borrowerRollup.id));
+        assertEq(_getRollupState(borrowerRollup.id), NEW_ROOT);
+    }
+
+    function test_Retry_ExhaustedReRaisesLastFailure_Shortage() public {
+        _fundRollup(borrowerRollup.id, 10 ether);
+        address sink = makeAddr("sink");
+        ExecutionEntry[] memory candidates = new ExecutionEntry[](2);
+        candidates[0] = _sendEntry(sink, 10 ether, -10 ether, 0);
+        candidates[0].rollingHash = keccak256("wrong hash"); // RollingHashMismatch
+        candidates[1] = _sendEntry(sink, 11 ether, -11 ether, 0); // InsufficientEntryBalance
+        _postDeferredCandidates(candidates);
+        vm.expectRevert(EEZ.InsufficientEntryBalance.selector);
+        rollups.executeL2Txs(uint64(borrowerRollup.id));
+        assertEq(sink.balance, 0);
+        assertEq(_getRollupState(borrowerRollup.id), bytes32(0));
+        assertEq(rollups.entryQueueIndex(uint64(borrowerRollup.id)), 0);
+    }
+
+    function test_Retry_ExhaustedReRaisesLastFailure_Mismatch() public {
+        _fundRollup(borrowerRollup.id, 10 ether);
+        address sink = makeAddr("sink");
+        ExecutionEntry[] memory candidates = new ExecutionEntry[](2);
+        candidates[0] = _sendEntry(sink, 11 ether, -11 ether, 0); // InsufficientEntryBalance
+        candidates[1] = _sendEntry(sink, 10 ether, -10 ether, 0);
+        candidates[1].rollingHash = keccak256("wrong hash"); // RollingHashMismatch
+        _postDeferredCandidates(candidates);
+        vm.expectRevert(EEZBase.RollingHashMismatch.selector);
+        rollups.executeL2Txs(uint64(borrowerRollup.id));
+        assertEq(sink.balance, 0);
+        assertEq(_getRollupState(borrowerRollup.id), bytes32(0));
+    }
+
+    /// @dev The first row's calls send 5 ETH and write state, then its checkpoint mismatches. Its
+    ///      attempt rolls back both; the second row validates and runs its own transfer.
+    function test_Retry_RejectedNestedRowEffectsRollBack() public {
+        _fundRollup(borrowerRollup.id, 10 ether);
+        (ExecutionEntry[] memory entries, address sink) = _nestedSpendEntry(5 ether, 5 ether, false);
+        ExpectedL1ToL2Call memory good = entries[0].expectedL1ToL2Calls[0];
+        address otherSink = makeAddr("otherSink");
+        WriteRecorder recorder = new WriteRecorder();
+        L2ToL1Call[] memory badCalls = new L2ToL1Call[](2);
+        badCalls[0] = _call(L2_SENDER, uint64(borrowerRollup.id), otherSink, 5 ether, "");
+        badCalls[1] =
+            _call(L2_SENDER, uint64(borrowerRollup.id), address(recorder), 0, abi.encodeCall(WriteRecorder.write, ()));
+        ExpectedL1ToL2Call memory bad = ExpectedL1ToL2Call({
+            expectedL1toL2Hash: good.expectedL1toL2Hash,
+            l2ToL1Calls: badCalls,
+            rollingHash: keccak256("wrong hash"),
+            success: true,
+            returnData: ""
+        });
+        entries[0].expectedL1ToL2Calls = new ExpectedL1ToL2Call[](2);
+        entries[0].expectedL1ToL2Calls[0] = bad;
+        entries[0].expectedL1ToL2Calls[1] = good;
+        _postDeferred(entries);
+        rollups.executeL2Txs(uint64(borrowerRollup.id));
+        assertEq(otherSink.balance, 0, "rejected transfer rolled back");
+        assertEq(recorder.writes(), 0, "rejected write rolled back");
+        assertEq(sink.balance, 5 ether, "validated row's transfer committed");
+        assertEq(_getRollupState(borrowerRollup.id), NEW_ROOT);
+    }
+
+    function test_Retry_NestedRowPastShortage() public {
+        _fundRollup(borrowerRollup.id, 10 ether);
+        (ExecutionEntry[] memory entries, address sink) = _nestedSpendEntry(5 ether, 5 ether, false);
+        // Same key, but its call spends 6 ETH while only the 5 ETH repayment is available.
+        ExpectedL1ToL2Call memory good = entries[0].expectedL1ToL2Calls[0];
+        ExpectedL1ToL2Call memory bad = ExpectedL1ToL2Call({
+            expectedL1toL2Hash: good.expectedL1toL2Hash,
+            l2ToL1Calls: _oneCall(_call(L2_SENDER, uint64(borrowerRollup.id), sink, 6 ether, "")),
+            rollingHash: good.rollingHash,
+            success: true,
+            returnData: ""
+        });
+        entries[0].expectedL1ToL2Calls = new ExpectedL1ToL2Call[](2);
+        entries[0].expectedL1ToL2Calls[0] = bad;
+        entries[0].expectedL1ToL2Calls[1] = good;
+        _postDeferred(entries);
+        rollups.executeL2Txs(uint64(borrowerRollup.id));
+        assertEq(sink.balance, 5 ether);
+        assertEq(address(borrower).balance, 5 ether);
+        assertEq(address(rollups).balance, 10 ether);
+        assertEq(_getRollupEtherBalance(borrowerRollup.id), 0);
     }
 
     function test_NestedDepositFundsNestedOutgoingCall() public {

@@ -566,16 +566,10 @@ contract TableStitcher is TestHashes {
 
                 ctx.frameRows.pop();
                 ctx.frameCursors.pop();
-                if (rSuccess) {
-                    ctx.liveHash = _hNestedEnd(ctx.liveHash);
-                } else {
-                    if (ctx.liveHash != rSubHash) {
-                        revert RoundTripMismatch(
-                            "reverted frame sub-hash", chain, ctx.rowCursor - 1, rSubHash, ctx.liveHash
-                        );
-                    }
-                    ctx.liveHash = fireHash;
+                if (ctx.liveHash != rSubHash) {
+                    revert RoundTripMismatch("nested frame sub-hash", chain, ctx.rowCursor - 1, rSubHash, ctx.liveHash);
                 }
+                ctx.liveHash = rSuccess ? _hNestedEnd(ctx.liveHash) : fireHash;
             }
             _endRegions(nodeId);
         }
@@ -834,11 +828,11 @@ contract TableStitcher is TestHashes {
         Ctx storage ctx = _ctx[chain];
         if (ctx.hostIsL1) {
             ExpectedL1ToL2Call storage row = _l1Entries[ctx.hostEntry].expectedL1ToL2Calls[rowIdx];
-            return (row.success, row.returnData, row.revertedOrStaticRollingHash);
+            return (row.success, row.returnData, row.rollingHash);
         }
         ExpectedOutgoingCrossChainCall storage l2Row =
             _unitEntries[ctx.hostUnit][ctx.hostEntry].expectedOutgoingCalls[rowIdx];
-        return (l2Row.success, l2Row.returnData, l2Row.revertedOrStaticRollingHash);
+        return (l2Row.success, l2Row.returnData, l2Row.rollingHash);
     }
 
     /// @notice Peeks the next unconsumed item of `chain`'s current insertion array.

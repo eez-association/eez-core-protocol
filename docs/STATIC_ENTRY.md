@@ -27,7 +27,7 @@ Seen from the frame that carries them:
 - **Top-level mutable frame** (an `ExecutionEntry`). Callbacks to L1 go in `l2ToL1Calls`. Any
   reentrant call back into a rollup the entry proves, static included, goes in
   `expectedL1ToL2Calls` as a row — that is why the row struct has
-  `revertedOrStaticRollingHash`: the expected sub-call hash for STATIC and REVERTED rows. The
+  `rollingHash`: the expected L1 callback hash for static and mutable rows. The
   frame is an execution environment, so it can carry expected results for its nested reads.
 - **Top-level static frame** (a `StaticExecutionEntry`). Callbacks to L1 go in `l2ToL1Calls`,
   run with STATICCALL. Reentrant reads cannot be carried inside because a static frame cannot
@@ -72,7 +72,7 @@ validation/storage reads when `USE_GAS_LEFT`, otherwise `0`. It then branches on
 struct ExpectedL1ToL2Call {
     bytes32 expectedL1toL2Hash;          // position key: keccak256(crossChainCallHash, expectedRollingHash)
     L2ToL1Call[] l2ToL1Calls;            // this frame's OWN sub-calls, processed in order (subject to gas checks)
-    bytes32 revertedOrStaticRollingHash; // expected sub-call hash, checked for STATIC / REVERTED; must be 0 for SUCCESS
+    bytes32 rollingHash; // L1 callback checkpoint, verified before delivering the saved outcome
     bool success;                        // whether resolution returns or reverts
     bytes returnData;                    // returned on success / reverted-with when !success
 }
@@ -152,7 +152,7 @@ see [call-pattern limits](CALL_PATTERN_LIMITS.md).
    `ReentrantDestinationNotVerified`.
 2. Compute the key from the static-kind `crossChainCallHash` + live `_rollingHash`; scan
    the active table forward from `_lastL1ToL2CallConsumed`.
-3. On match → `_resolveStaticEntry(l2ToL1Calls, revertedOrStaticRollingHash, success,
+3. On match → `_resolveStaticEntry(l2ToL1Calls, rollingHash, success,
    returnData)` (§4.3); if it returns false, continue scanning. On no match → `ExecutionNotFound` on L1, `EntryNotFound(hash, callGas)`
    on L2 (a `view` frame cannot fold a
    `CALL_NOT_FOUND` divergence, so it reverts directly). A reentrant mutable CALL no-match
@@ -160,14 +160,14 @@ see [call-pattern limits](CALL_PATTERN_LIMITS.md).
    hash it causes `RollingHashMismatch` only if the marker survives to validation; an
    ordinary enclosing revert can erase it. See [the reverted-probe caveat](CAVEATS.md#edge-cases).
 
-**Reverted reentrant call** — `_consumeNestedCall` → `_resolveNestedReentrant`, `success == false`
+**Reverted reentrant call** — `_consumeNestedCall` → `_attemptNestedCall`, `success == false`
 row:
 
 ```
 advance _lastL1ToL2CallConsumed past the matched row
 _rollingHashNestedBegin(crossChainCallHash)          // open the frame
 _processL2ToL1Calls(row.l2ToL1Calls)                      // run the frame's OWN sub-array, tagged schema
-require _rollingHash == row.revertedOrStaticRollingHash   // else RollingHashMismatch
+require _rollingHash == row.rollingHash   // else RollingHashMismatch
 revert(row.returnData)                               // terminal revert
 ```
 
@@ -175,9 +175,7 @@ The terminal revert rolls back the sub-execution's **state**, the cursor advance
 rolling-hash writes in one shot (all transient/storage writes of the frame unwind with the
 EVM revert); the caller's `try/catch` observes exactly `returnData`. A `success == true` row
 takes the other branch of the same resolver: it closes the frame with `NESTED_END` into the
-host's *continuous* hash and returns the cached `returnData`. This mutable path requires
-zero `revertedOrStaticRollingHash` and is specified in `EXECUTION_ENTRY_SPEC.md`; it has no
-candidate-specific callback-hash check for successful rows.
+host's *continuous* hash and returns the cached `returnData`. Both managers check the mutable row’s pre-close checkpoint for success and failure. See [execution entries](EXECUTION_ENTRY_SPEC.md).
 
 ### 4.2 Top-level (outside any execution)
 
@@ -453,7 +451,7 @@ static entries flow to the persistent `staticEntryQueue`s.
 - Matching is strictly forward from the reentrant cursor; a CALL consumes its row (cursor
   past it), a static read does not.
 - A REVERTED resolution runs its own sub-array with the tagged schema inside NESTED_BEGIN,
-  checks the sub-hash, then terminal-reverts — state, cursor, and hash all roll back with it.
+  checks the sub-hash, then reverts with its saved bytes if the checkpoint matches. A mismatch or any other failure rolls back the attempt and the scan continues. On exhaustion the mutable lookup records a miss and returns empty success. An enclosing revert can erase the marker. Entry validation checks the surviving trace.
 - No-match asymmetry: a reentrant mutable CALL no-match folds `CALL_NOT_FOUND` and returns
   success with empty bytes. Against an honest expected hash, a surviving marker rejects the
   entry at hash validation, but an ordinary enclosing revert can erase it. Explicit rollback
@@ -488,9 +486,9 @@ This is an [accepted support limit](CAVEATS.md): builders must reject or restruc
 traces whose required outcomes cannot be selected.
 
 Candidate retries spend gas even when results are gas-insensitive. A stale candidate
-can consume the budget needed by the correct one. Mutable calls also have a separate
-retry limit: an enclosing revert restores their hash/cursor, and an identical retry
-selects the first matching row without trying alternatives on a hash mismatch.
+can consume the budget needed by the correct one. Mutable calls retry the same way:
+after an enclosing revert restores their hash/cursor, an identical call tries each
+matching row and skips those whose checkpoint mismatches.
 [EEZExpressiveness tests](../test/EEZExpressiveness.t.sol) cover these cases and the
 supported static revert/local-write/retry case.
 

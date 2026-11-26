@@ -254,9 +254,9 @@ Builders must reject or restructure conflicting answers that share the lookup co
 
 ### Mutable retries
 
-Mutable resolution selects the first matching row; it does not try alternatives after an execution-hash mismatch. A revert followed by a local write and an identical retry can therefore reuse an outdated row. A successful call undone by its parent can do the same. The [characterization tests](../test/EEZExpressiveness.t.sol) cover rejected retries on both chains. Mutable candidate retries are not implemented; whether to add them remains undecided.
+Both managers try every matching mutable row in order, each in an isolated self-call. Any failure rolls the attempt back and moves on: every candidate is proven and only manager code can revert an attempt, so whatever runs passed every check. So a revert followed by a local write and an identical retry skips the outdated row and can validate the correct one in the same invocation. A top-level attempt that runs out of gas stops the scan. If every match fails, the last failure is re-raised; with no match, the call reverts `ExecutionNotFound()` (L1) / `EntryNotFound(hash, callGas)` (L2). A nested miss folds one `CALL_NOT_FOUND`. The [characterization tests](../test/EEZExpressiveness.t.sol) cover these retries on both chains.
 
-Successful nested rows also return a saved answer without including it in the nested closing hash. After rollback, a reused row could run callbacks against new state while returning an old answer. This separate source-level concern has not been reproduced by the retry tests. See [Call-pattern limits](CALL_PATTERN_LIMITS.md#1-mutable-call-revert-local-write-identical-retry) for the examples and validation scope, and [Caveats](CAVEATS.md#delivery-and-execution-semantics) for current support limits.
+Successful nested rows return a saved answer that is not folded into `NESTED_END`; instead each row's `rollingHash` checkpoint (after `NESTED_BEGIN` and its callbacks) must match. Retry can therefore validate any row whose checkpoint matches, so every expected call's answer must be correct for its own inputs. See [Call-pattern limits](CALL_PATTERN_LIMITS.md#1-mutable-call-revert-local-write-identical-retry) for the examples and validation scope, and [Caveats](CAVEATS.md#delivery-and-execution-semantics) for current support limits.
 
 ## 9. ETH accounting
 

@@ -166,7 +166,7 @@ abstract contract NestedStaticL2Actions {
         nested[0] = ExpectedOutgoingCrossChainCall({
             expectedOutgoingHash: expectedL1toL2Hash(_staticHash(counterL1, readerL2), rhFire),
             incomingCalls: noL2Calls(),
-            revertedOrStaticRollingHash: bytes32(0), // no static sub-calls (empty array folds 0)
+            rollingHash: bytes32(0), // no static sub-calls (empty array folds 0)
             success: true,
             returnData: abi.encode(uint256(1))
         });
@@ -238,6 +238,7 @@ abstract contract NestedStaticL2Actions {
         // Inside the committing frame: the real static read of CounterL1.
         rh = RollingHashBuilder.appendCallBegin(rh, _staticHash(counterL1, readerL2));
         rh = RollingHashBuilder.appendCallEnd(rh, true, abi.encode(uint256(1))); // the REAL CounterL1 value
+        bytes32 checkpoint = rh;
         rh = RollingHashBuilder.appendNestedEnd(rh);
         rh = RollingHashBuilder.appendCallEnd(rh, true, ""); // incrementProxy returns void
 
@@ -245,7 +246,7 @@ abstract contract NestedStaticL2Actions {
         nested[0] = ExpectedL1ToL2Call({
             expectedL1toL2Hash: expectedL1toL2Hash(ccInner, rhFire),
             l2ToL1Calls: frameCalls,
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: checkpoint,
             success: true,
             returnData: abi.encode(uint256(1))
         });

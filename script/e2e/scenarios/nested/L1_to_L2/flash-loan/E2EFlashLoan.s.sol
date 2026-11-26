@@ -274,7 +274,7 @@ abstract contract FlashLoanActions is E2ERollupConfig {
         outgoing[0] = ExpectedOutgoingCrossChainCall({
             expectedOutgoingHash: expectedL1toL2Hash(_retHashL2Out(a), rhAtFire),
             incomingCalls: noL2Calls(),
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: RollingHashBuilder.appendNestedBegin(rhAtFire, _retHashL2Out(a)),
             success: true,
             returnData: "" // the L1-side receiveTokens returns void
         });

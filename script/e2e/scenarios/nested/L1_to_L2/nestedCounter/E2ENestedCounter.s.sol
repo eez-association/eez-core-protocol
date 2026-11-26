@@ -199,7 +199,7 @@ abstract contract NestedActions {
         nested[0] = ExpectedOutgoingCrossChainCall({
             expectedOutgoingHash: expectedL1toL2Hash(ccInner, rhFire), // ccInner is the L2-outgoing hash
             incomingCalls: noL2Calls(),
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: RollingHashBuilder.appendNestedBegin(rhFire, ccInner),
             success: true,
             returnData: abi.encode(uint256(1))
         });

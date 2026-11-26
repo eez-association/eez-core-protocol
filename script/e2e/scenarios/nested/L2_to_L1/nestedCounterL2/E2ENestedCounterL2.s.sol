@@ -198,7 +198,7 @@ abstract contract NestedL2Actions {
         nested[0] = ExpectedL1ToL2Call({
             expectedL1toL2Hash: expectedL1toL2Hash(ccInner, rhFire),
             l2ToL1Calls: noCalls(),
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: RollingHashBuilder.appendNestedBegin(rhFire, ccInner),
             success: true,
             returnData: abi.encode(uint256(1))
         });

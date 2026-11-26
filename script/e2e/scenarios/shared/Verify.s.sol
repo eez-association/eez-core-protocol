@@ -1324,7 +1324,7 @@ abstract contract VerifyHelpers is ComputeExpectedBase {
         return ha == hb;
     }
 
-    /// @dev Root-agnostic: skips expectedL1toL2Hash and revertedOrStaticRollingHash —
+    /// @dev Root-agnostic: skips the nested position key and callback checkpoint —
     ///      both fold the live rolling hash, whose seed folds the real (locally
     ///      unpredictable) roots. A wrong key cannot settle anyway: it diverges
     ///      the on-chain rolling hash (CALL_NOT_FOUND) and the entry reverts.
