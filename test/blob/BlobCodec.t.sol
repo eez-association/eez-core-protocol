@@ -192,6 +192,26 @@ contract BlobCodecTest is Test {
         assertEq(blobPortion.length, 13, "no trailing bytes");
     }
 
+    function test_encoding_staticCallAddressByteOrder() public pure {
+        bytes20 from = hex"0123456789abcdef0123456789abcdef01234567";
+        bytes20 to = hex"fedcba9876543210fedcba9876543210fedcba98";
+        BlobMessage memory read = Msg.staticCall(0x1234, address(from), address(to), 0x5678, "");
+        bytes memory wire =
+            abi.encodePacked(uint8(BlobMsgType.StaticCall), hex"3412000000000000", from, to, hex"785600000000000000");
+        assertEq(BlobCodec.encodeOne(read), wire);
+        bytes memory stream = bytes.concat(
+            hex"00",
+            BlobCodec.encodeOne(Msg.initiate(0, "")),
+            wire,
+            BlobCodec.encodeOne(Msg.returnSuccess("")),
+            BlobCodec.encodeOne(Msg.finish()),
+            BlobCodec.encodeOne(Msg.closeBlobStream())
+        );
+        BlobMessage[] memory msgs = BlobCodec.decodeStream(stream);
+        assertEq(msgs[1].fromAddress, address(from));
+        assertEq(msgs[1].toAddress, address(to));
+    }
+
     function test_encoding_varint300() public pure {
         bytes memory v = BlobCodec.varint(300);
         // Spec §1.1 example: varint(300) = ac 02.
@@ -212,7 +232,11 @@ contract BlobCodecTest is Test {
         );
         BlobMessage[] memory msgs = BlobCodec.decodeStream(stream);
         assertEq(msgs.length, 2);
-        assertEq(msgs[0].data.length, 1);
+        assertEq(msgs[0].data, hex"aa");
+        (bytes memory canonical, bytes memory tail) = BlobCodec.encode(msgs);
+        assertEq(canonical, hex"0002070000000000000001aa01");
+        assertEq(tail.length, 0);
+        _assertMsgsEq(BlobCodec.decodeStream(canonical), msgs);
     }
 
     // ──────────────────────────────────────────────
@@ -360,6 +384,9 @@ contract BlobCodecTest is Test {
     function test_reject_emptyStream() public {
         vm.expectRevert(BlobCodec.EmptyStream.selector);
         this.decodeExternal("", "");
+        // A version and a complete ChainOperation in calldata are valid in the wire spec.
+        vm.expectRevert(BlobCodec.EmptyStream.selector);
+        this.decodeExternal("", hex"0002070000000000000001aa");
     }
 
     function test_reject_varintTooLong() public {

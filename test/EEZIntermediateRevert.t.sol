@@ -36,6 +36,7 @@ contract EEZIntermediateRevertTest is Base {
     IntermediateRevertTarget internal outerTail;
     IntermediateRevertCatcher internal catcher;
     address internal remoteProxy;
+    bool internal addSuccessTwin; // `_runNested` adds a success row after the revert row
 
     bytes32 internal constant NEXT_ROOT = keccak256("intermediate-revert-next");
     bytes internal constant REMOTE_DATA = hex"11223344";
@@ -120,17 +121,29 @@ contract EEZIntermediateRevertTest is Base {
         }
         if (failure == Failure.WrongNestedHash) nestedHash = bytes32(0);
 
-        entries[0].expectedL1ToL2Calls = new ExpectedL1ToL2Call[](1);
+        entries[0].expectedL1ToL2Calls = new ExpectedL1ToL2Call[](addSuccessTwin ? 2 : 1);
         entries[0].expectedL1ToL2Calls[0] = ExpectedL1ToL2Call({
             expectedL1toL2Hash: _expectedL1toL2Hash(nestedIdentity, fireHash),
             l2ToL1Calls: calls,
-            revertedOrStaticRollingHash: nestedHash,
+            rollingHash: nestedHash,
             success: false,
             returnData: EXPECTED_REVERT
         });
+        if (addSuccessTwin) {
+            // Same key and checkpoint, so it would also validate; it is never reached.
+            entries[0].expectedL1ToL2Calls[1] = ExpectedL1ToL2Call({
+                expectedL1toL2Hash: _expectedL1toL2Hash(nestedIdentity, fireHash),
+                l2ToL1Calls: calls,
+                rollingHash: nestedHash,
+                success: true,
+                returnData: ""
+            });
+        }
 
-        // Same surviving outer transcript whether nested failure is the intended
-        // terminal revert or an intermediate validation error swallowed by the app.
+        // A failed nested attempt (wrong hash or a manager error in its calls) is undone and,
+        // with no other row to try, recorded as a miss: the app gets (true, "").
+        bool miss = failure != Failure.None;
+        if (miss) fireHash = _hCallNotFound(fireHash, nestedIdentity);
         bytes32 outerHash = _hCallEnd(fireHash, true, "");
         entries[0].rollingHash = _hCallEnd(_hCallBegin(outerHash, _callHash(entries[0].l2ToL1Calls[1])), true, "");
         _expectCallbacks(failure);
@@ -139,8 +152,8 @@ contract EEZIntermediateRevertTest is Base {
         assertEq(_getRollupState(rid), NEXT_ROOT, "outer entry commits");
         assertEq(catcher.beforeCall(), 1, "outer prefix persists");
         assertEq(catcher.afterCall(), 1, "application continues after catch");
-        assertFalse(catcher.nestedSuccess());
-        assertEq(catcher.nestedResult(), _expectedError(failure, wrap));
+        assertEq(catcher.nestedSuccess(), miss);
+        assertEq(catcher.nestedResult(), miss ? bytes("") : EXPECTED_REVERT);
         assertEq(prefix.value(), 0, "executed nested prefix rolls back");
         assertEq(suffix.value(), 0, "nested effects never persist");
         assertEq(outerTail.value(), 99, "later outer sibling executes");
@@ -150,23 +163,30 @@ contract EEZIntermediateRevertTest is Base {
         _runNested(Failure.None, false);
     }
 
-    function test_StaticCallWithValue_NestedErrorCaughtAndOuterCommits() public {
+    /// @notice A validated revert row is delivered even when a later row with the same key would
+    ///         also validate: a valid application revert is final, not a reason to try the next row.
+    function test_ValidatedNestedRevertIsNotRetried() public {
+        addSuccessTwin = true;
+        _runNested(Failure.None, false);
+    }
+
+    function test_StaticCallWithValue_NestedErrorIsMissAndOuterCommits() public {
         _runNested(Failure.StaticValue, false);
     }
 
-    function test_RevertSpanOutOfBounds_NestedErrorCaughtAndOuterCommits() public {
+    function test_RevertSpanOutOfBounds_NestedErrorIsMissAndOuterCommits() public {
         _runNested(Failure.SpanBounds, false);
     }
 
-    function test_StaticCallWithValue_InNestedSpanCaughtAndOuterCommits() public {
+    function test_StaticCallWithValue_InNestedSpanIsMissAndOuterCommits() public {
         _runNested(Failure.StaticValue, true);
     }
 
-    function test_RevertSpanOutOfBounds_InNestedSpanCaughtAndOuterCommits() public {
+    function test_RevertSpanOutOfBounds_InNestedSpanIsMissAndOuterCommits() public {
         _runNested(Failure.SpanBounds, true);
     }
 
-    function test_WrongNestedHash_CaughtAndOuterCommits() public {
+    function test_WrongNestedHash_RecordsMissAndReturnsEmpty() public {
         _runNested(Failure.WrongNestedHash, false);
     }
 

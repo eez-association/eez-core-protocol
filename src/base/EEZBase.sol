@@ -2,19 +2,21 @@
 pragma solidity 0.8.34;
 
 import {IEEZ, ProxyInfo, RollupUpdate} from "../interfaces/IEEZ.sol";
-import {CrossChainProxy} from "./CrossChainProxy.sol";
+import {CrossChainProxyBytecode} from "./CrossChainProxyBytecode.sol";
 
 /// @title EEZBase
 /// @notice Direction-neutral shared base for the L1 (`EEZ`) and L2 (`EEZL2`) cross-chain managers.
 /// @dev Holds ONLY the machinery that is identical on both sides AND never names a direction-
 ///      specific execution struct (those structs differ per side — `IEEZ.sol` vs `IEEZL2.sol`):
 ///        - Rolling-hash tag constants, the `_rollingHash` accumulator, and the fold helpers
-///          (they operate on primitives, so they don't reference any execution struct).
+///          (they operate on primitives; the one exception, `_rollingHashEntryBegin`, takes L1's
+///          `RollupUpdate[]`, documented on the function).
 ///        - The neutral transient pointer `_currentEntryIndex` (which entry the child is executing).
 ///        - The `authorizedProxies` registry, the external `createCrossChainProxy` entry point,
 ///          and the internal CREATE2 deploy helper (`_createCrossChainProxyInternal`).
 ///        - Pure / view helpers (`computeCrossChainCallHash`, `computeCrossChainProxyAddress`).
-///        - The `ContextResult` revert transport and its decoder (`_decodeContextResult`).
+///        - The `ContextResult` revert transport and its decoder (`_decodeContextResult`), the
+///          `onlySelf` guard for self-call rollback scopes, and `_revertWith`.
 ///        - The set of errors / events that mean the same thing on both contracts and carry no
 ///          direction in their name.
 ///
@@ -26,11 +28,10 @@ import {CrossChainProxy} from "./CrossChainProxy.sol";
 ///          `_processL2ToL1Calls` on L1 / `_processIncomingCalls` on L2 (no transient cursor).
 ///        - `_processL2ToL1Calls` / `_processIncomingCalls` (active call array by `memory`), `_consumeNestedCall`,
 ///          `_consumeAndExecute`(`Entry`), the active reentrant-table accessor (L1:
-///          `_getExpectedL1toL2Calls`; L2: `_getExpectedOutgoingCalls`), the reentrant resolver
-///          (`_resolveNestedReentrant`), `_resolveStaticEntry`,
+///          `_getExpectedL1toL2Calls`; L2: `_getExpectedOutgoingCalls`), the candidate attempts
+///          (`_attemptExecuteEntry`, `_attemptNestedCall`), `_resolveStaticEntry`,
 ///          `_processStaticL2ToL1Calls` on L1 / `_processStaticIncomingCalls` on L2,
-///          `staticCrossChainCall`, and the force-revert-span slicer (L1: `_sliceL2ToL1Calls`; L2:
-///          `_sliceCrossChainCalls`).
+///          and `staticCrossChainCall`.
 ///        - The per-side events and errors (L1: `EntryExecuted`, `CallResult`, …;
 ///          L2: `EntryExecuted`, `CallResult`, …).
 abstract contract EEZBase is IEEZ {
@@ -71,6 +72,9 @@ abstract contract EEZBase is IEEZ {
     // ──────────────────────────────────────────────
     //  Immutables
     // ──────────────────────────────────────────────
+
+    /// @notice Provider of the pinned proxy creation code, deployed with this implementation.
+    CrossChainProxyBytecode public immutable PROXY_INIT_CODE_PROVIDER_CONTRACT;
 
     /// @notice Cached hash of the argument-free proxy creation code for CREATE2 address prediction.
     /// @dev The proxy captures its deploying EEZ contract via msg.sender, so this hash is also
@@ -144,6 +148,10 @@ abstract contract EEZBase is IEEZ {
     /// @notice A forwarded cross-chain call cannot target this EEZ manager.
     error EEZDestinationForbidden();
 
+    /// @notice CREATE2 of a CrossChainProxy failed.
+    /// @dev Named so a failed deployment is never mistaken for out of gas (empty revert data).
+    error ProxyDeploymentFailed();
+
     /// @notice Error when a static sub-call targets an un-deployed proxy
     /// @dev STATICCALL to a codeless address returns `(true, "")`; prover could pre-hash that.
     error StaticCallProxyNotDeployed(address sourceProxy);
@@ -166,11 +174,6 @@ abstract contract EEZBase is IEEZ {
     ///         no state to roll back. Defensive check of a prover constraint.
     error StaticCallWithRevertSpan();
 
-    /// @notice Error when a SUCCESS row of the unified reentrant table carries a non-zero
-    ///         `revertedOrStaticRollingHash` — the field is only read on the STATIC / REVERTED
-    ///         paths. Defensive check of a prover constraint.
-    error SuccessRowWithRevertedOrStaticHash();
-
     /// @notice Error when a proxy is requested for an address on THIS manager's own network.
     /// @dev A CrossChainProxy stands in for a REMOTE address; a same-network proxy is meaningless
     ///      and unsafe. L1 (EEZ) forbids `MAINNET_ROLLUP_ID` (0); L2 (EEZL2) forbids its own
@@ -182,10 +185,21 @@ abstract contract EEZBase is IEEZ {
     //  Constructor
     // ──────────────────────────────────────────────
 
-    /// @notice Caches the proxy creation-code hash used to compute deterministic proxy addresses.
+    /// @notice Deploys the pinned bytecode provider and caches its CREATE2 init-code hash.
     constructor() {
-        // Every proxy is deployed with the same creation code
-        PROXY_INIT_CODE_HASH = keccak256(type(CrossChainProxy).creationCode);
+        CrossChainProxyBytecode bytecodeProvider = new CrossChainProxyBytecode();
+        PROXY_INIT_CODE_PROVIDER_CONTRACT = bytecodeProvider;
+        PROXY_INIT_CODE_HASH = keccak256(bytecodeProvider.getProxyBytecode());
+    }
+
+    // ──────────────────────────────────────────────
+    //  Modifiers
+    // ──────────────────────────────────────────────
+
+    /// @dev Only allow the contract itself to call them, meant for internal functions that need try/catch pattern.
+    modifier onlySelf() {
+        if (msg.sender != address(this)) revert NotSelf();
+        _;
     }
 
     // ──────────────────────────────────────────────
@@ -238,9 +252,19 @@ abstract contract EEZBase is IEEZ {
         // A proxy stands in for a REMOTE address — never one on this manager's own network.
         if (originalRollupId == _getRollupId()) revert SameNetworkProxy(originalRollupId);
         bytes32 salt = keccak256(abi.encodePacked(originalRollupId, originalAddress));
-        proxy = address(new CrossChainProxy{salt: salt}());
+        proxy = _deployCrossChainProxy(salt);
         authorizedProxies[proxy] = ProxyInfo(true, originalAddress, originalRollupId);
         emit CrossChainProxyCreated(proxy, originalAddress, originalRollupId);
+    }
+
+    /// @notice  Deploys a CrossChainProxy via CREATE2
+    /// @dev Get the proxy bytecode from provider contract, reducing the bytecode on this contract.
+    function _deployCrossChainProxy(bytes32 salt) internal returns (address proxy) {
+        bytes memory creationCode = PROXY_INIT_CODE_PROVIDER_CONTRACT.getProxyBytecode();
+        assembly ("memory-safe") {
+            proxy := create2(0, add(creationCode, 32), mload(creationCode), salt)
+        }
+        if (proxy == address(0)) revert ProxyDeploymentFailed();
     }
 
     /// @notice Computes the deterministic CREATE2 address for a CrossChainProxy
@@ -271,8 +295,8 @@ abstract contract EEZBase is IEEZ {
     /// @dev Ordered isStatic → FROM (source pair) → TO (target pair) → value → callGas → data;
     ///      reordering would break every on-chain hash check and every off-chain tool that
     ///      pre-computes the hash. `isStatic` makes a read-only call hash distinctly from an
-    ///      otherwise-identical state-changing one. `callGas` is 0 except for calls leaving an L2
-    ///      with `USE_GAS_LEFT`, where it is the gas left when the L2 manager computes this hash.
+    ///      otherwise-identical state-changing one. `callGas` is zero except on L2: an inbound call
+    ///      binds its own `gas` field, and an outgoing call binds the observed gas when `USE_GAS_LEFT`.
     /// @param isStatic Whether the cross-chain call is read-only.
     /// @param sourceAddress Original caller address on the source rollup.
     /// @param sourceRollupId Identifier of the source rollup.
@@ -302,12 +326,19 @@ abstract contract EEZBase is IEEZ {
     }
 
     // ──────────────────────────────────────────────
-    //  Revert-context decode helper
+    //  Revert helpers
     // ──────────────────────────────────────────────
 
+    /// @notice Reverts with `data` verbatim.
+    /// @param data Revert payload to re-raise.
+    function _revertWith(bytes memory data) internal pure {
+        assembly ("memory-safe") {
+            revert(add(data, 32), mload(data))
+        }
+    }
+
     /// @notice Decodes a `ContextResult` revert payload returned by `executeInContextAndRevert`.
-    /// @dev Validates selector AND length (4 + 2*32 = 68) before the raw mloads — defense
-    ///      against a truncated revert that happens to share the selector.
+    /// @dev Requires the selector and at least 68 bytes (4 + 2*32). The two loads ignore trailing bytes.
     /// @param revertData Raw revert payload expected to encode ContextResult.
     /// @return rollingHash Accumulator value reported by the reverted execution context.
     /// @return reentrantConsumed Reentrant-table cursor reported by the reverted execution context.
@@ -316,12 +347,11 @@ abstract contract EEZBase is IEEZ {
         pure
         returns (bytes32 rollingHash, uint256 reentrantConsumed)
     {
-        if (bytes4(revertData) != ContextResult.selector) {
+        if (revertData.length < 68 || bytes4(revertData) != ContextResult.selector) {
             revert UnexpectedContextRevert(revertData);
         }
-        if (revertData.length < 68) revert UnexpectedContextRevert(revertData);
         assembly {
-            let ptr := add(revertData, 36)
+            let ptr := add(revertData, 36) // skip length word + selector
             rollingHash := mload(ptr)
             reentrantConsumed := mload(add(ptr, 32))
         }
@@ -334,7 +364,8 @@ abstract contract EEZBase is IEEZ {
     ///         (hash, rollingHash, isStatic) triple.
     /// @param crossChainCallHash Identity hash of the reentrant cross-chain call.
     /// @param rollingHash Execution accumulator at the point the call is made.
-    /// @return Lookup key binding the call identity to its execution position.
+    /// @return Lookup key for this call at this position. Calls that leave `_rollingHash` unchanged
+    ///         (local writes, rolled-back frames) can repeat a key.
     function _computeExpectedL1toL2Hash(
         bytes32 crossChainCallHash,
         bytes32 rollingHash
@@ -405,13 +436,12 @@ abstract contract EEZBase is IEEZ {
         if (destination == address(this)) revert EEZDestinationForbidden();
     }
 
-    /// @notice Checks the estimated gas budget to protect users from composer underfunding,
-    ///         whether accidental or deliberate, being mistaken for a destination call failure.
+    /// @notice Checks a conservative estimated budget before dispatching to a proxy.
     /// @dev callGas == 0 skips the check and forwards available gas, subject to EVM forwarding limits.
-    ///      Check after encoding the payload and resolving the proxy. Account-creation gas is
-    ///      the poster's responsibility and, along with normal EVM rules, may reduce the gas delivered
-    ///      to the destination below callGas. This estimate excludes return-data processing and the rest of the entry.
-    /// @param callGas Requested destination gas cap; zero bypasses the budget check.
+    ///      Called after encoding the payload and resolving the proxy. The estimate is conservative
+    ///      and covers both hops (EEZ to proxy, proxy to target). It does not guarantee the call
+    ///      completes; it makes sure the call is sent with its full cap when enough gas was supplied.
+    /// @param callGas Requested whole proxy-call budget; zero bypasses the budget check.
     /// @param payloadLength Byte length of the already-encoded proxy forwarding payload.
     /// @param value Ether value forwarded, used to estimate transfer overhead.
     /// @return True if the cap is zero or gasleft() meets the estimated dispatch budget.

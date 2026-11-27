@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {e2eRollupId} from "../../../shared/E2EHelpers.sol";
+import {e2eRollupId, closingEtherBalance} from "../../../shared/E2EHelpers.sol";
 
 import {Script, console} from "forge-std/Script.sol";
 import {EEZ} from "../../../../../../src/EEZ.sol";
@@ -126,7 +126,7 @@ abstract contract RevertFromOtherChainL2Actions {
             rollupId: e2eRollupId(),
             currentRoot: keccak256("l2-initial-state"),
             newRoot: keccak256("l2-state-after-revertFromOtherChainL2"),
-            etherDelta: 0
+            newEtherBalance: closingEtherBalance(e2eRollupId(), 0)
         });
 
         bytes32 ccInc = _l1CallHash(counterL1, selfCallerL2);

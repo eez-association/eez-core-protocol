@@ -3,6 +3,9 @@ pragma solidity ^0.8.28;
 
 import {Test} from "forge-std/Test.sol";
 import {EEZ} from "../src/EEZ.sol";
+import {EEZL2} from "../src/L2/EEZL2.sol";
+import {EEZBase} from "../src/base/EEZBase.sol";
+import {CrossChainProxyBytecode} from "../src/base/CrossChainProxyBytecode.sol";
 import {IEEZ} from "../src/interfaces/IEEZ.sol";
 import {CrossChainProxy} from "../src/base/CrossChainProxy.sol";
 import {ICrossChainProxy} from "../src/interfaces/ICrossChainProxy.sol";
@@ -10,6 +13,14 @@ import {ICrossChainProxy} from "../src/interfaces/ICrossChainProxy.sol";
 contract GasBurningRecovery {
     receive() external payable {
         assembly { invalid() }
+    }
+}
+
+contract RecordingRecovery {
+    uint256 public calls;
+
+    receive() external payable {
+        ++calls;
     }
 }
 
@@ -185,6 +196,83 @@ contract ProxyBehaviorTest is Test {
         assertEq(result, abi.encodeWithSelector(EEZ.ExecutionNotInCurrentBlock.selector, uint64(1)));
     }
 
+    function testFuzz_PinnedBytecodeDeployment(bool onL2, bool delegated, address remote) public {
+        address recovery = makeAddr("pinned-recovery");
+        EEZBase implementation =
+            onL2 ? EEZBase(address(new EEZL2(2, address(this), false, recovery))) : EEZBase(address(new EEZ(recovery)));
+        EEZBase manager = delegated ? EEZBase(address(new DelegateEEZHarness(address(implementation)))) : implementation;
+        CrossChainProxyBytecode provider = manager.PROXY_INIT_CODE_PROVIDER_CONTRACT();
+        assertGt(address(provider).code.length, 0);
+        assertEq(address(provider), address(implementation.PROXY_INIT_CODE_PROVIDER_CONTRACT()));
+        bytes32 initHash = keccak256(provider.getProxyBytecode());
+        assertEq(manager.PROXY_INIT_CODE_HASH(), initHash);
+        uint64 remoteRollupId = onL2 ? 0 : 1;
+        bytes32 salt = keccak256(abi.encodePacked(remoteRollupId, remote));
+        address predicted =
+            address(uint160(uint256(keccak256(abi.encodePacked(bytes1(0xff), address(manager), salt, initHash)))));
+        assertEq(manager.computeCrossChainProxyAddress(remote, remoteRollupId), predicted);
+        vm.deal(predicted, 1 ether);
+        vm.expectCall(address(provider), abi.encodeCall(CrossChainProxyBytecode.getProxyBytecode, ()));
+        address actual = manager.createCrossChainProxy(remote, remoteRollupId);
+        assertEq(actual, predicted);
+        assertGt(actual.code.length, 0);
+        assertEq(actual.balance, 0);
+        assertEq(recovery.balance, 1 ether);
+        (bool authorized, address original, uint64 rollupId) = manager.authorizedProxies(actual);
+        assertTrue(authorized);
+        assertEq(original, remote);
+        assertEq(rollupId, remoteRollupId);
+
+        // The provider supplies bytes; only the manager may direct the resulting proxy.
+        bytes memory payload = abi.encodeCall(
+            ICrossChainProxy.executeOnBehalf, (address(manager), uint64(0), abi.encodeCall(IEEZ.STATIC_CHECK_GAS, ()))
+        );
+        vm.prank(address(manager));
+        (bool ok, bytes memory result) = actual.call(payload);
+        assertTrue(ok);
+        assertEq(abi.decode(result, (uint256)), manager.STATIC_CHECK_GAS());
+        vm.prank(address(provider));
+        (ok,) = actual.call(payload);
+        assertFalse(ok);
+
+        // Already authorized proxies do not need another provider read.
+        vm.mockCallRevert(address(provider), abi.encodeCall(CrossChainProxyBytecode.getProxyBytecode, ()), hex"1234");
+        assertEq(manager.getOrCreateCrossChainProxy(remote, remoteRollupId), actual);
+        vm.clearMockedCalls();
+        vm.expectRevert();
+        manager.createCrossChainProxy(remote, remoteRollupId);
+    }
+
+    function test_ProviderReadFailureDoesNotAuthorizeProxy() public {
+        EEZ manager = new EEZ(address(0xCAFE));
+        address predicted = manager.computeCrossChainProxyAddress(address(0xBEEF), 1);
+        vm.mockCallRevert(
+            address(manager.PROXY_INIT_CODE_PROVIDER_CONTRACT()),
+            abi.encodeCall(CrossChainProxyBytecode.getProxyBytecode, ()),
+            hex"1234"
+        );
+        vm.expectRevert(bytes(hex"1234"));
+        manager.createCrossChainProxy(address(0xBEEF), 1);
+        (bool authorized,,) = manager.authorizedProxies(predicted);
+        assertFalse(authorized);
+        assertEq(predicted.code.length, 0);
+        vm.clearMockedCalls();
+        assertEq(manager.createCrossChainProxy(address(0xBEEF), 1), predicted);
+    }
+
+    function test_RecoveryCallsContractOnlyForPrefundedProxy() public {
+        RecordingRecovery recovery = new RecordingRecovery();
+        EEZ manager = new EEZ(address(recovery));
+        manager.createCrossChainProxy(address(1), 1);
+        assertEq(recovery.calls(), 0);
+        address predicted = manager.computeCrossChainProxyAddress(address(2), 1);
+        vm.deal(predicted, 1 ether);
+        assertEq(manager.createCrossChainProxy(address(2), 1), predicted);
+        assertEq(recovery.calls(), 1);
+        assertEq(address(recovery).balance, 1 ether);
+        assertEq(predicted.balance, 0);
+    }
+
     function test_DeploymentCanSucceedAfterRecoveryExhaustsForwardedGas() public {
         GasBurningRecovery recovery = new GasBurningRecovery();
         ProxyManagerHarness manager = new ProxyManagerHarness(address(recovery));
@@ -199,5 +287,12 @@ contract ProxyBehaviorTest is Test {
         assertGt(proxy.code.length, 0);
         assertEq(proxy.balance, 1 ether);
         assertEq(address(recovery).balance, 0);
+
+        vm.deal(address(this), 2 ether);
+        (bool ok, bytes memory answer) = proxy.call{value: 2 ether}(hex"1234");
+        assertTrue(ok);
+        assertEq(answer, bytes("forwarded"));
+        assertEq(manager.observedValue(), 2 ether);
+        assertEq(proxy.balance, 1 ether);
     }
 }

@@ -44,10 +44,11 @@ contract L2TXReenter {
         rid = _rid;
     }
 
-    function poke() external {
-        // The inner call reverts `L2TxNotAllowedDuringExecution`; swallow it so the outer
-        // cross-chain call resolves with a deterministic (empty) return.
-        try eez.executeL2Txs(uint64(rid)) {} catch {}
+    function poke() external returns (bytes memory reason) {
+        try eez.executeL2Txs(uint64(rid)) {}
+        catch (bytes memory errorData) {
+            return errorData;
+        }
     }
 }
 
@@ -78,14 +79,20 @@ contract ReenterPostBatch is IMetaCrossChainReceiver {
 contract BadVkeyManager is IRollupContract {
     function rollupContractRegistered(uint64, address) external {}
 
-    function checkProofSystemsAndGetVkeys(address[] calldata) external pure returns (bytes32[] memory vkeys) {
-        // Caller passes 1 PS but we return 2 → length mismatch.
-        vkeys = new bytes32[](2);
-        vkeys[0] = bytes32(uint256(1));
-        vkeys[1] = bytes32(uint256(2));
+    uint256 public keyCount = 2;
+
+    function setKeyCount(uint256 count) external {
+        keyCount = count;
     }
 
-    function getCustomData(uint64) external pure returns (bytes memory) {
+    function checkProofSystemsAndGetVkeys(address[] calldata) external view returns (bytes32[] memory vkeys) {
+        vkeys = new bytes32[](keyCount);
+        for (uint256 i; i < keyCount; ++i) {
+            vkeys[i] = bytes32(i + 1);
+        }
+    }
+
+    function getCustomData(bytes32) external pure returns (bytes memory) {
         return "";
     }
 }
@@ -223,6 +230,10 @@ contract EEZCoverageTest is Base {
             _raw(_emptyEntries(), _emptyStaticEntries(), psList, proofs, _rpsOne(r.id, 1), 0, 0);
         vm.expectRevert(EEZ.InvalidProofSystemConfig.selector);
         rollups.postAndVerifyBatch(b);
+
+        b.proofs = new bytes[](0);
+        vm.expectRevert(EEZ.InvalidProofSystemConfig.selector);
+        rollups.postAndVerifyBatch(b);
     }
 
     function test_Validate_EmptyRollups() public {
@@ -256,7 +267,7 @@ contract EEZCoverageTest is Base {
         RollupHandle memory r = _makeRollup(bytes32(0));
         ProofSystemBatchPerVerificationEntries memory b = _stdBatch(r.id, _emptyEntries(), _emptyStaticEntries(), 0, 0);
         uint64[] memory idx = new uint64[](1);
-        idx[0] = 5; // >= psLen (1)
+        idx[0] = 1; // first invalid index for a one-element list
         b.rollupIdsWithProofSystems[0].proofSystemIndexes = idx;
         vm.expectRevert(EEZ.InvalidProofSystemConfig.selector);
         rollups.postAndVerifyBatch(b);
@@ -275,18 +286,124 @@ contract EEZCoverageTest is Base {
         idx[0] = 0;
         idx[1] = 0; // duplicate
         RollupIdWithProofSystems[] memory rps = new RollupIdWithProofSystems[](1);
-        rps[0] = RollupIdWithProofSystems({rollupId: uint64(r.id), proofSystemIndexes: idx});
+        rps[0] = RollupIdWithProofSystems({rollupId: uint64(r.id), proofSystemIndexes: idx, builderData: bytes32(0)});
         ProofSystemBatchPerVerificationEntries memory b =
             _raw(_emptyEntries(), _emptyStaticEntries(), psList, proofs, rps, 0, 0);
         vm.expectRevert(EEZ.InvalidProofSystemConfig.selector);
         rollups.postAndVerifyBatch(b);
     }
 
+    // Use a valid three-rollup batch as the control. The deliberately omitted registration
+    // gives the batch an interior nonmember as well as IDs outside both boundaries.
+    function _threeRollupBatch() internal returns (ProofSystemBatchPerVerificationEntries memory b) {
+        address[] memory systems = new address[](3);
+        systems[0] = address(ps);
+        systems[1] = address(new MockProofSystem());
+        systems[2] = address(new MockProofSystem());
+        _sort3(systems);
+        bytes32[] memory keys = new bytes32[](3);
+        for (uint256 i; i < 3; ++i) {
+            keys[i] = bytes32(i + 1);
+        }
+        RollupIdWithProofSystems[] memory participants = new RollupIdWithProofSystems[](3);
+        RollupUpdate[] memory updates = new RollupUpdate[](3);
+        ExpectedRootPerRollup[] memory pins = new ExpectedRootPerRollup[](3);
+        _makeRollup(bytes32(0)); // lower nonmember
+        for (uint256 i; i < 3; ++i) {
+            RollupHandle memory r = _makeRollupCustom(bytes32(0), systems, keys, 1, alice);
+            participants[i] = _rpsOne(r.id, 3)[0];
+            updates[i].rollupId = uint64(r.id);
+            pins[i].rollupId = uint64(r.id);
+            if (i == 0) _makeRollup(bytes32(0)); // interior nonmember
+        }
+        ExecutionEntry[] memory entries = new ExecutionEntry[](1);
+        entries[0] = _shellEntry(updates[1].rollupId, updates);
+        entries[0].proxyEntryHash = keccak256("deferred");
+        StaticExecutionEntry[] memory statics = new StaticExecutionEntry[](1);
+        statics[0] = _shellLookup(updates[1].rollupId);
+        statics[0].expectedRoots = pins;
+        b = _raw(entries, statics, systems, new bytes[](3), participants, 0, 0);
+        rollups.postAndVerifyBatch(b);
+    }
+
+    function test_ThreeRollupMembershipRejectsMissingIds() public {
+        ProofSystemBatchPerVerificationEntries memory b = _threeRollupBatch();
+        RollupUpdate[] memory updates = b.entries[0].rollupUpdates;
+        uint64[3] memory missing = [updates[0].rollupId - 1, updates[0].rollupId + 1, updates[2].rollupId + 1];
+        for (uint256 i; i < missing.length; ++i) {
+            uint64 id = missing[i];
+            b.entries[0].rollupUpdates = _oneDelta(id, bytes32(0), bytes32(0), 0);
+            vm.expectRevert(abi.encodeWithSelector(EEZ.RollupNotInBatch.selector, id));
+            rollups.postAndVerifyBatch(b);
+            b.entries[0].rollupUpdates = updates;
+
+            b.entries[0].destinationRollupId = id;
+            vm.expectRevert(abi.encodeWithSelector(EEZ.EntryDestinationNotInRollupUpdates.selector, id));
+            rollups.postAndVerifyBatch(b);
+            b.entries[0].destinationRollupId = updates[1].rollupId;
+
+            b.entries[0].l2ToL1Calls = _oneCall(_call(L2_SENDER, id, address(target), 0, ""));
+            vm.expectRevert(abi.encodeWithSelector(EEZ.CallSourceNotVerified.selector, id));
+            rollups.postAndVerifyBatch(b);
+            b.entries[0].l2ToL1Calls = _emptyCalls();
+        }
+    }
+
+    function test_OrderingRejectsDescendingAndNonAdjacentDuplicate() public {
+        ProofSystemBatchPerVerificationEntries memory b = _threeRollupBatch();
+        uint64[3] memory ids;
+        address[3] memory systems;
+        for (uint256 i; i < 3; ++i) {
+            ids[i] = b.rollupIdsWithProofSystems[i].rollupId;
+            systems[i] = b.proofSystems[i];
+        }
+        // [first, last, middle] is descending at the end. [first, last, first] repeats a nonadjacent item.
+        for (uint256 last; last < 2; ++last) {
+            b.proofSystems[1] = systems[2];
+            b.proofSystems[2] = systems[last];
+            vm.expectRevert(abi.encodeWithSelector(EEZ.DuplicateProofSystem.selector, systems[last]));
+            rollups.postAndVerifyBatch(b);
+            b.proofSystems[1] = systems[1];
+            b.proofSystems[2] = systems[2];
+
+            b.rollupIdsWithProofSystems[1].rollupId = ids[2];
+            b.rollupIdsWithProofSystems[2].rollupId = ids[last];
+            vm.expectRevert(EEZ.InvalidProofSystemConfig.selector);
+            rollups.postAndVerifyBatch(b);
+            b.rollupIdsWithProofSystems[1].rollupId = ids[1];
+            b.rollupIdsWithProofSystems[2].rollupId = ids[2];
+
+            uint64[] memory indices = b.rollupIdsWithProofSystems[0].proofSystemIndexes;
+            indices[1] = 2;
+            indices[2] = uint64(last);
+            vm.expectRevert(EEZ.InvalidProofSystemConfig.selector);
+            rollups.postAndVerifyBatch(b);
+            indices[1] = 1;
+            indices[2] = 2;
+
+            b.entries[0].rollupUpdates[1].rollupId = ids[2];
+            b.entries[0].rollupUpdates[2].rollupId = ids[last];
+            vm.expectRevert(abi.encodeWithSelector(EEZ.RollupUpdatesNotStrictlyIncreasing.selector, ids[last]));
+            rollups.postAndVerifyBatch(b);
+            b.entries[0].rollupUpdates[1].rollupId = ids[1];
+            b.entries[0].rollupUpdates[2].rollupId = ids[2];
+
+            b.staticEntries[0].expectedRoots[1].rollupId = ids[2];
+            b.staticEntries[0].expectedRoots[2].rollupId = ids[last];
+            vm.expectRevert(abi.encodeWithSelector(EEZ.ExpectedRootsNotStrictlyIncreasing.selector, ids[last]));
+            rollups.postAndVerifyBatch(b);
+            b.staticEntries[0].expectedRoots[1].rollupId = ids[1];
+            b.staticEntries[0].expectedRoots[2].rollupId = ids[2];
+        }
+    }
+
     function test_Validate_RollupUpdatesNotIncreasing() public {
         RollupHandle memory r = _makeRollup(bytes32(0));
         RollupUpdate[] memory deltas = new RollupUpdate[](2);
-        deltas[0] = RollupUpdate({rollupId: uint64(r.id), currentRoot: bytes32(0), newRoot: bytes32(0), etherDelta: 0});
-        deltas[1] = RollupUpdate({rollupId: uint64(r.id), currentRoot: bytes32(0), newRoot: bytes32(0), etherDelta: 0});
+        deltas[0] =
+            RollupUpdate({rollupId: uint64(r.id), currentRoot: bytes32(0), newRoot: bytes32(0), newEtherBalance: 0});
+        deltas[1] =
+            RollupUpdate({rollupId: uint64(r.id), currentRoot: bytes32(0), newRoot: bytes32(0), newEtherBalance: 0});
         ExecutionEntry[] memory entries = new ExecutionEntry[](1);
         entries[0] = _shellEntry(r.id, deltas);
         ProofSystemBatchPerVerificationEntries memory b = _stdBatch(r.id, entries, _emptyStaticEntries(), 0, 0);
@@ -337,7 +454,7 @@ contract EEZCoverageTest is Base {
             expectedL1toL2Hash: bytes32(0),
             // sourceRollupId 8888 is not in the entry's deltas.
             l2ToL1Calls: _oneCall(_call(address(this), 8888, address(target), 0, "")),
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: bytes32(0),
             success: true,
             returnData: ""
         });
@@ -431,6 +548,9 @@ contract EEZCoverageTest is Base {
         ProofSystemBatchPerVerificationEntries memory b = _stdBatch(rid, _emptyEntries(), _emptyStaticEntries(), 0, 0);
         vm.expectRevert(EEZ.InvalidProofSystemConfig.selector);
         rollups.postAndVerifyBatch(b);
+        bad.setKeyCount(0);
+        vm.expectRevert(EEZ.InvalidProofSystemConfig.selector);
+        rollups.postAndVerifyBatch(b);
     }
 
     /// @notice Three global PSes, two rollups — one rollup lists all three, the other only the
@@ -447,14 +567,14 @@ contract EEZCoverageTest is Base {
 
         bytes32[] memory vks3 = new bytes32[](3);
         vks3[0] = DEFAULT_VK;
-        vks3[1] = DEFAULT_VK;
-        vks3[2] = DEFAULT_VK;
+        vks3[1] = keccak256("middle verifier key");
+        vks3[2] = keccak256("last verifier key");
         RollupHandle memory rAll = _makeRollupCustom(bytes32(0), psSorted, vks3, 1, alice);
 
         address[] memory ps1 = new address[](1);
         ps1[0] = psSorted[0];
         bytes32[] memory vk1 = new bytes32[](1);
-        vk1[0] = DEFAULT_VK;
+        vk1[0] = keccak256("second rollup key");
         RollupHandle memory rOne = _makeRollupCustom(bytes32(0), ps1, vk1, 1, alice);
 
         bytes[] memory proofs = new bytes[](3);
@@ -472,13 +592,35 @@ contract EEZCoverageTest is Base {
         idxOne[0] = 0;
 
         RollupIdWithProofSystems[] memory rps = new RollupIdWithProofSystems[](2);
-        rps[0] =
-            RollupIdWithProofSystems({rollupId: uint64(idLo), proofSystemIndexes: idLo == rAll.id ? idxAll : idxOne});
-        rps[1] =
-            RollupIdWithProofSystems({rollupId: uint64(idHi), proofSystemIndexes: idHi == rAll.id ? idxAll : idxOne});
+        rps[0] = RollupIdWithProofSystems({
+            rollupId: uint64(idLo), proofSystemIndexes: idLo == rAll.id ? idxAll : idxOne, builderData: bytes32(0)
+        });
+        rps[1] = RollupIdWithProofSystems({
+            rollupId: uint64(idHi), proofSystemIndexes: idHi == rAll.id ? idxAll : idxOne, builderData: bytes32(0)
+        });
 
-        ProofSystemBatchPerVerificationEntries memory b =
-            _raw(_emptyEntries(), _emptyStaticEntries(), psSorted, proofs, rps, 0, 0);
+        ExecutionEntry[] memory entries = new ExecutionEntry[](2);
+        entries[0] = _emptyImmediateEntry(rAll.id);
+        entries[1] = _emptyImmediateEntry(rOne.id);
+        StaticExecutionEntry[] memory statics = new StaticExecutionEntry[](2);
+        statics[0] = _shellLookup(rAll.id);
+        statics[1] = _shellLookup(rOne.id);
+        ProofSystemBatchPerVerificationEntries memory b = _raw(entries, statics, psSorted, proofs, rps, 2, 0);
+        b.callData = hex"abcdef";
+        b.blobIndices = new uint256[](1);
+        bytes32[] memory blobHashes = new bytes32[](1);
+        blobHashes[0] = bytes32(uint256(1) << 248 | 42);
+        vm.blobhashes(blobHashes);
+
+        bytes32 shared = _sharedProofInput(b, blobHashes);
+        for (uint256 i; i < psSorted.length; ++i) {
+            bytes32 acc = keccak256(abi.encode(bytes32(0), rAll.id, vks3[i]));
+            if (i == 0) acc = keccak256(abi.encode(acc, rOne.id, vk1[0]));
+            bytes32 expected = keccak256(abi.encodePacked(shared, acc));
+            MockProofSystem verifier = MockProofSystem(psSorted[i]);
+            verifier.setExpectedPublicInputsHash(expected);
+            vm.expectCall(psSorted[i], abi.encodeCall(verifier.verify, (proofs[i], expected)), 1);
+        }
         rollups.postAndVerifyBatch(b);
         assertEq(rollups.lastVerifiedBlock(uint64(rAll.id)), block.number);
         assertEq(rollups.lastVerifiedBlock(uint64(rOne.id)), block.number);
@@ -489,8 +631,13 @@ contract EEZCoverageTest is Base {
     // ──────────────────────────────────────────────
 
     function test_AttemptApplyImmediate_NotSelfReverts() public {
+        ExecutionEntry memory entry = _emptyImmediateEntry(1);
+        vm.prank(address(uint160(address(rollups)) - 1));
         vm.expectRevert(EEZBase.NotSelf.selector);
-        rollups._attemptExecuteImmediateL2Txs(_emptyImmediateEntry(1));
+        rollups._attemptExecuteImmediateL2Txs(entry);
+        vm.prank(address(uint160(address(rollups)) + 1));
+        vm.expectRevert(EEZBase.NotSelf.selector);
+        rollups._attemptExecuteImmediateL2Txs(entry);
     }
 
     function test_PostBatchReentry_Reverts() public {
@@ -514,7 +661,10 @@ contract EEZCoverageTest is Base {
 
     function test_SetRoot_NotRollupContractReverts() public {
         RollupHandle memory r = _makeRollup(bytes32(0));
-        vm.prank(alice); // not the manager contract
+        vm.prank(address(uint160(address(r.manager)) - 1));
+        vm.expectRevert(EEZ.NotRollupContract.selector);
+        rollups.setRoot(uint64(r.id), keccak256("x"));
+        vm.prank(address(uint160(address(r.manager)) + 1));
         vm.expectRevert(EEZ.NotRollupContract.selector);
         rollups.setRoot(uint64(r.id), keccak256("x"));
     }
@@ -552,33 +702,31 @@ contract EEZCoverageTest is Base {
     //  Execution-path branches
     // ──────────────────────────────────────────────
 
-    /// @notice An entry whose single call carries `revertNextNCalls = 1`: the call runs, its state
-    ///         effect is rolled back, and cursors/hash escape via `ContextResult`.
+    /// @notice Only the last two writes roll back. The surviving span log names their start and count.
     function test_Execution_RevertSpan() public {
         RollupHandle memory r = _makeRollup(bytes32(0));
         bytes memory cd = abi.encodeCall(SimpleTarget.setValue, (123));
-        L2ToL1Call[] memory calls = new L2ToL1Call[](1);
-        calls[0] = L2ToL1Call({
-            gas: 0,
-            revertNextNCalls: 1,
-            isStatic: false,
-            sourceAddress: address(this),
-            sourceRollupId: uint64(r.id),
-            targetAddress: address(target),
-            value: 0,
-            data: cd
-        });
+        L2ToL1Call[] memory calls = new L2ToL1Call[](3);
+        bytes memory first = abi.encodeCall(SimpleTarget.setValue, (77));
+        calls[0] = _call(address(this), uint64(r.id), address(target), 0, first);
+        calls[1] = _call(address(this), uint64(r.id), address(target), 0, cd);
+        calls[1].revertNextNCalls = 2;
+        calls[2] = _call(address(this), uint64(r.id), address(target), 0, cd);
         RollupUpdate[] memory deltas = _oneDelta(r.id, bytes32(0), keccak256("s1"), 0);
         bytes32 cch = _ccHash(NOT_STATIC_CALL, address(this), uint64(r.id), address(target), MAINNET_ROLLUP_ID, 0, cd);
         ExecutionEntry[] memory entries = new ExecutionEntry[](1);
         entries[0] = _shellEntry(r.id, deltas);
         entries[0].l2ToL1Calls = calls;
-        entries[0].rollingHash = _oneCallHash(deltas, bytes32(0), cch, true, "");
+        bytes32 firstHash = _ccHash(false, address(this), uint64(r.id), address(target), 0, 0, first);
+        bytes32 h = _oneCallHash(deltas, bytes32(0), firstHash, true, "");
+        h = _hCallEnd(_hCallBegin(h, cch), true, "");
+        entries[0].rollingHash = _hCallEnd(_hCallBegin(h, cch), true, "");
 
+        vm.expectEmit(true, false, false, true, address(rollups));
+        emit EEZ.CallsReverted(0, 1, 2);
         _postBatchOneAuto(r, entries, 1);
-        // State delta applied, but the forced-revert discarded the setValue effect.
         assertEq(_getRollupState(r.id), keccak256("s1"));
-        assertEq(target.value(), 0);
+        assertEq(target.value(), 77);
     }
 
     /// @notice A top-level `isStatic` flat call dispatches via STATICCALL and reads `getValue()`.
@@ -608,7 +756,8 @@ contract EEZCoverageTest is Base {
         ExecutionEntry[] memory entries = new ExecutionEntry[](1);
         entries[0] = _shellEntry(r.id, deltas);
         entries[0].l2ToL1Calls = _oneCall(_call(address(this), uint64(r.id), address(reenter), 0, cd));
-        entries[0].rollingHash = _oneCallHash(deltas, bytes32(0), cch, true, ""); // poke swallows the inner revert
+        bytes memory reason = abi.encodeWithSelector(EEZ.L2TxNotAllowedDuringExecution.selector);
+        entries[0].rollingHash = _oneCallHash(deltas, bytes32(0), cch, true, abi.encode(reason));
 
         _postBatchOneAuto(r, entries, 1);
         assertEq(_getRollupState(r.id), keccak256("s1"));
@@ -639,7 +788,7 @@ contract EEZCoverageTest is Base {
         reentrant[0] = ExpectedL1ToL2Call({
             expectedL1toL2Hash: _expectedL1toL2Hash(reentrantCch, rhAtFire),
             l2ToL1Calls: _emptyCalls(),
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: _hNestedBegin(rhAtFire, reentrantCch),
             success: true,
             returnData: ""
         });
@@ -1001,7 +1150,7 @@ contract EEZCoverageTest is Base {
         reentrant[0] = ExpectedL1ToL2Call({
             expectedL1toL2Hash: _expectedL1toL2Hash(reentrantCch, hAtFire),
             l2ToL1Calls: _emptyCalls(),
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: _hNestedBegin(hAtFire, reentrantCch),
             success: true,
             returnData: ""
         });
@@ -1018,6 +1167,38 @@ contract EEZCoverageTest is Base {
         ExpectedRootPerRollup[] memory pins = new ExpectedRootPerRollup[](1);
         pins[0] = ExpectedRootPerRollup({rollupId: uint64(rid), root: _getRollupState(rid)});
         lc.expectedRoots = pins;
+    }
+
+    function _sharedProofInput(
+        ProofSystemBatchPerVerificationEntries memory b,
+        bytes32[] memory blobs
+    )
+        internal
+        pure
+        returns (bytes32)
+    {
+        bytes32[] memory entries = new bytes32[](b.entries.length);
+        for (uint256 i; i < entries.length; ++i) {
+            entries[i] = keccak256(abi.encode(b.entries[i]));
+        }
+        bytes32[] memory statics = new bytes32[](b.staticEntries.length);
+        for (uint256 i; i < statics.length; ++i) {
+            statics[i] = keccak256(abi.encode(b.staticEntries[i]));
+        }
+        bytes32[] memory contexts = new bytes32[](b.rollupIdsWithProofSystems.length);
+        for (uint256 i; i < contexts.length; ++i) {
+            contexts[i] = keccak256(abi.encode(b.rollupIdsWithProofSystems[i].rollupId, bytes("")));
+        }
+        return keccak256(
+            abi.encodePacked(
+                abi.encode(entries),
+                abi.encode(statics),
+                abi.encode(blobs),
+                keccak256(b.callData),
+                abi.encode(contexts),
+                address(0)
+            )
+        );
     }
 
     function _twoPsSorted(MockProofSystem ps2) internal view returns (address[] memory psList, bytes32[] memory vks) {

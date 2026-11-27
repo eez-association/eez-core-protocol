@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
-import {e2eRollupId} from "../../../shared/E2EHelpers.sol";
+import {e2eRollupId, closingEtherBalance} from "../../../shared/E2EHelpers.sol";
 
 import {Script, console} from "forge-std/Script.sol";
 import {EEZ} from "../../../../../../src/EEZ.sol";
@@ -91,7 +91,12 @@ abstract contract GasBurnActions {
         for (uint256 i; i < entries.length; ++i) {
             bytes32 nextRoot = keccak256(abi.encode("gas-burn-state", i + 1));
             RollupUpdate[] memory updates = new RollupUpdate[](1);
-            updates[0] = RollupUpdate({rollupId: e2eRollupId(), currentRoot: root, newRoot: nextRoot, etherDelta: 0});
+            updates[0] = RollupUpdate({
+                rollupId: e2eRollupId(),
+                currentRoot: root,
+                newRoot: nextRoot,
+                newEtherBalance: closingEtherBalance(e2eRollupId(), 0)
+            });
             bytes32 h = _burnHash(target, caller);
             entries[i] = ExecutionEntry({
                 rollupUpdates: updates,

@@ -39,6 +39,19 @@
     },
     {
       "type": "function",
+      "name": "PROXY_INIT_CODE_PROVIDER_CONTRACT",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "address",
+          "internalType": "contract CrossChainProxyBytecode"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
       "name": "RECOVERY_ADDRESS",
       "inputs": [],
       "outputs": [
@@ -65,6 +78,24 @@
     },
     {
       "type": "function",
+      "name": "_attemptExecuteEntry",
+      "inputs": [
+        {
+          "name": "destRid",
+          "type": "uint64",
+          "internalType": "uint64"
+        },
+        {
+          "name": "index",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
       "name": "_attemptExecuteImmediateL2Txs",
       "inputs": [
         {
@@ -83,9 +114,9 @@
                   "internalType": "uint64"
                 },
                 {
-                  "name": "etherDelta",
-                  "type": "int192",
-                  "internalType": "int192"
+                  "name": "newEtherBalance",
+                  "type": "uint192",
+                  "internalType": "uint192"
                 },
                 {
                   "name": "currentRoot",
@@ -209,7 +240,7 @@
                   ]
                 },
                 {
-                  "name": "revertedOrStaticRollingHash",
+                  "name": "rollingHash",
                   "type": "bytes32",
                   "internalType": "bytes32"
                 },
@@ -246,6 +277,76 @@
               "internalType": "bytes"
             }
           ]
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "_attemptNestedCall",
+      "inputs": [
+        {
+          "name": "index",
+          "type": "uint256",
+          "internalType": "uint256"
+        },
+        {
+          "name": "crossChainCallHash",
+          "type": "bytes32",
+          "internalType": "bytes32"
+        },
+        {
+          "name": "l2ToL1Calls",
+          "type": "tuple[]",
+          "internalType": "struct L2ToL1Call[]",
+          "components": [
+            {
+              "name": "revertNextNCalls",
+              "type": "uint16",
+              "internalType": "uint16"
+            },
+            {
+              "name": "isStatic",
+              "type": "bool",
+              "internalType": "bool"
+            },
+            {
+              "name": "gas",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "sourceAddress",
+              "type": "address",
+              "internalType": "address"
+            },
+            {
+              "name": "sourceRollupId",
+              "type": "uint64",
+              "internalType": "uint64"
+            },
+            {
+              "name": "targetAddress",
+              "type": "address",
+              "internalType": "address"
+            },
+            {
+              "name": "value",
+              "type": "uint256",
+              "internalType": "uint256"
+            },
+            {
+              "name": "data",
+              "type": "bytes",
+              "internalType": "bytes"
+            }
+          ]
+        },
+        {
+          "name": "rollingHash",
+          "type": "bytes32",
+          "internalType": "bytes32"
         }
       ],
       "outputs": [],
@@ -584,9 +685,9 @@
                       "internalType": "uint64"
                     },
                     {
-                      "name": "etherDelta",
-                      "type": "int192",
-                      "internalType": "int192"
+                      "name": "newEtherBalance",
+                      "type": "uint192",
+                      "internalType": "uint192"
                     },
                     {
                       "name": "currentRoot",
@@ -710,7 +811,7 @@
                       ]
                     },
                     {
-                      "name": "revertedOrStaticRollingHash",
+                      "name": "rollingHash",
                       "type": "bytes32",
                       "internalType": "bytes32"
                     },
@@ -873,6 +974,11 @@
                   "name": "proofSystemIndexes",
                   "type": "uint64[]",
                   "internalType": "uint64[]"
+                },
+                {
+                  "name": "builderData",
+                  "type": "bytes32",
+                  "internalType": "bytes32"
                 }
               ]
             },
@@ -890,11 +996,6 @@
               "name": "proofs",
               "type": "bytes[]",
               "internalType": "bytes[]"
-            },
-            {
-              "name": "blockNumber",
-              "type": "uint64",
-              "internalType": "uint64"
             },
             {
               "name": "bindMsgSenderInPublicInput",
@@ -1393,7 +1494,7 @@
     },
     {
       "type": "error",
-      "name": "EtherDeltaMismatch",
+      "name": "EtherBalanceMismatch",
       "inputs": []
     },
     {
@@ -1483,11 +1584,6 @@
     },
     {
       "type": "error",
-      "name": "InsufficientRollupBalance",
-      "inputs": []
-    },
-    {
-      "type": "error",
       "name": "InvalidProof",
       "inputs": []
     },
@@ -1545,6 +1641,11 @@
     {
       "type": "error",
       "name": "PostBatchReentry",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "ProxyDeploymentFailed",
       "inputs": []
     },
     {
@@ -1688,11 +1789,6 @@
     },
     {
       "type": "error",
-      "name": "SuccessRowWithRevertedOrStaticHash",
-      "inputs": []
-    },
-    {
-      "type": "error",
       "name": "UnauthorizedProxy",
       "inputs": []
     },
@@ -1744,6 +1840,19 @@
           "name": "",
           "type": "bytes32",
           "internalType": "bytes32"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "PROXY_INIT_CODE_PROVIDER_CONTRACT",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "address",
+          "internalType": "contract CrossChainProxyBytecode"
         }
       ],
       "stateMutability": "view"
@@ -1812,6 +1921,37 @@
         }
       ],
       "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "_attemptExecuteEntry",
+      "inputs": [
+        {
+          "name": "index",
+          "type": "uint256",
+          "internalType": "uint256"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "_attemptNestedCall",
+      "inputs": [
+        {
+          "name": "index",
+          "type": "uint256",
+          "internalType": "uint256"
+        },
+        {
+          "name": "crossChainCallHash",
+          "type": "bytes32",
+          "internalType": "bytes32"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
     },
     {
       "type": "function",
@@ -2202,7 +2342,7 @@
                   ]
                 },
                 {
-                  "name": "revertedOrStaticRollingHash",
+                  "name": "rollingHash",
                   "type": "bytes32",
                   "internalType": "bytes32"
                 },
@@ -2480,7 +2620,7 @@
                   ]
                 },
                 {
-                  "name": "revertedOrStaticRollingHash",
+                  "name": "rollingHash",
                   "type": "bytes32",
                   "internalType": "bytes32"
                 },
@@ -3003,7 +3143,7 @@
                   ]
                 },
                 {
-                  "name": "revertedOrStaticRollingHash",
+                  "name": "rollingHash",
                   "type": "bytes32",
                   "internalType": "bytes32"
                 },
@@ -3274,6 +3414,11 @@
     },
     {
       "type": "error",
+      "name": "ProxyDeploymentFailed",
+      "inputs": []
+    },
+    {
+      "type": "error",
       "name": "RevertSpanOutOfBounds",
       "inputs": [
         {
@@ -3333,11 +3478,6 @@
     {
       "type": "error",
       "name": "StaticCallWithValue",
-      "inputs": []
-    },
-    {
-      "type": "error",
-      "name": "SuccessRowWithRevertedOrStaticHash",
       "inputs": []
     },
     {

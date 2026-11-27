@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {e2eRollupId} from "../../../shared/E2EHelpers.sol";
+import {e2eRollupId, closingEtherBalance} from "../../../shared/E2EHelpers.sol";
 
 import {Script, console} from "forge-std/Script.sol";
 import {EEZ} from "../../../../../../src/EEZ.sol";
@@ -125,7 +125,7 @@ abstract contract NestedCallRevertActions {
             rollupId: e2eRollupId(),
             currentRoot: keccak256("l2-initial-state"),
             newRoot: keccak256("l2-state-after-nested-call-revert"),
-            etherDelta: 0
+            newEtherBalance: closingEtherBalance(e2eRollupId(), 0)
         });
 
         L2ToL1Call[] memory calls = new L2ToL1Call[](1);
@@ -200,7 +200,7 @@ abstract contract NestedCallRevertActions {
         nested[0] = ExpectedOutgoingCrossChainCall({
             expectedOutgoingHash: expectedL1toL2Hash(ccInner, rhFire),
             incomingCalls: noL2Calls(),
-            revertedOrStaticRollingHash: revertedSubHash,
+            rollingHash: revertedSubHash,
             success: false,
             returnData: _revertData()
         });

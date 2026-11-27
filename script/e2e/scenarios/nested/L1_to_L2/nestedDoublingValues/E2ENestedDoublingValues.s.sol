@@ -19,6 +19,7 @@ import {
 import {ComputeExpectedBase} from "../../../shared/ComputeExpectedBase.sol";
 import {
     e2eRollupId,
+    closingEtherBalance,
     output,
     getOrCreateProxy,
     crossChainCallHash,
@@ -37,7 +38,7 @@ import {
 // Actors are funded at deployment with exactly their outgoing value; final balance = incoming value.
 // L1 view: one proxy entry; deeper crossings stay in frame-owned calls.
 // L2 view: one system delivery, nested outgoing rows contain the callbacks.
-// L1 etherDelta = -21; local execution supplies 100 wei prior escrow.
+// L1 net ether flow = -21; local execution supplies 100 wei prior escrow.
 // Network runs require existing registry liquidity/escrow and system funding; local mocks do not prove live settlement.
 
 contract ValueHop {
@@ -180,7 +181,7 @@ abstract contract ValueActions is Script {
             rollupId: e2eRollupId(),
             currentRoot: keccak256("l2-initial-state"),
             newRoot: keccak256("nestedDoublingValues"),
-            etherDelta: -21
+            newEtherBalance: closingEtherBalance(e2eRollupId(), -21)
         });
         bytes32 key = _hash(0, alice);
         bytes32 rh = RollingHashBuilder.entryBegin(updates, key);
@@ -189,7 +190,7 @@ abstract contract ValueActions is Script {
         nested[0] = ExpectedL1ToL2Call({
             expectedL1toL2Hash: expectedL1toL2Hash(_hash(2, alice), rh),
             l2ToL1Calls: _calls1(3, alice),
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: bytes32(0),
             success: true,
             returnData: abi.encode(uint256(60))
         });
@@ -198,15 +199,17 @@ abstract contract ValueActions is Script {
         nested[1] = ExpectedL1ToL2Call({
             expectedL1toL2Hash: expectedL1toL2Hash(_hash(4, alice), rh),
             l2ToL1Calls: _calls1(5, alice),
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: bytes32(0),
             success: true,
             returnData: abi.encode(uint256(48))
         });
         rh = RollingHashBuilder.appendNestedBegin(rh, _hash(4, alice));
         rh = RollingHashBuilder.appendCallBegin(rh, _hash(5, alice));
         rh = RollingHashBuilder.appendCallEnd(rh, true, abi.encode(uint256(32)));
+        nested[1].rollingHash = rh;
         rh = RollingHashBuilder.appendNestedEnd(rh);
         rh = RollingHashBuilder.appendCallEnd(rh, true, abi.encode(uint256(56)));
+        nested[0].rollingHash = rh;
         rh = RollingHashBuilder.appendNestedEnd(rh);
         rh = RollingHashBuilder.appendCallEnd(rh, true, abi.encode(uint256(62)));
         entries = new ExecutionEntry[](1);
@@ -230,7 +233,7 @@ abstract contract ValueActions is Script {
         nested[0] = ExpectedOutgoingCrossChainCall({
             expectedOutgoingHash: expectedL1toL2Hash(_hash(1, alice), rh),
             incomingCalls: _calls2(2, alice),
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: bytes32(0),
             success: true,
             returnData: abi.encode(uint256(62))
         });
@@ -239,7 +242,7 @@ abstract contract ValueActions is Script {
         nested[1] = ExpectedOutgoingCrossChainCall({
             expectedOutgoingHash: expectedL1toL2Hash(_hash(3, alice), rh),
             incomingCalls: _calls2(4, alice),
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: bytes32(0),
             success: true,
             returnData: abi.encode(uint256(56))
         });
@@ -248,15 +251,18 @@ abstract contract ValueActions is Script {
         nested[2] = ExpectedOutgoingCrossChainCall({
             expectedOutgoingHash: expectedL1toL2Hash(_hash(5, alice), rh),
             incomingCalls: _calls2(6, alice),
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: bytes32(0),
             success: true,
             returnData: abi.encode(uint256(32))
         });
         rh = RollingHashBuilder.appendNestedBegin(rh, _hash(5, alice));
+        nested[2].rollingHash = rh;
         rh = RollingHashBuilder.appendNestedEnd(rh);
         rh = RollingHashBuilder.appendCallEnd(rh, true, abi.encode(uint256(48)));
+        nested[1].rollingHash = rh;
         rh = RollingHashBuilder.appendNestedEnd(rh);
         rh = RollingHashBuilder.appendCallEnd(rh, true, abi.encode(uint256(60)));
+        nested[0].rollingHash = rh;
         rh = RollingHashBuilder.appendNestedEnd(rh);
         rh = RollingHashBuilder.appendCallEnd(rh, true, abi.encode(uint256(63)));
         entries = new L2Entry[](1);

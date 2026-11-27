@@ -181,7 +181,7 @@ contract DslScenarios is DslScenarioBase {
     }
 
     /// @notice Value transfer L2A → L1: the L1 target receives ether paid out of the
-    ///         rollup's L1 balance (negative etherDelta on the entry).
+    ///         rollup's L1 balance (lower newEtherBalance on the entry).
     function test_Dsl_CallWithValue_L2ToL1() public {
         dslCompile("L2_A call L1 value 3 gwei\nL1 return\n");
         uint256 balBefore = address(dslTarget[0]).balance;
@@ -292,6 +292,11 @@ contract DslScenarios is DslScenarioBase {
         runDsl(
             "L1 call L2_A\nsnapshot\nL2_A call L1\nreturn\nsnapshot\nL2_A call L1\nreturn\nrevert\nL2_A call L1\nreturn\nrevert\nreturn\n"
         );
+    }
+
+    function test_Dsl_DirectL2CallErasedBySourceRollback() public {
+        runDsl("L2_A snapshot\nL2_A call L2_B\nreturn\nrevert\n");
+        assertEq(dslTarget[L2B].execCount(), 0);
     }
 
     function test_Dsl_NestedRollbackAcrossChains() public {

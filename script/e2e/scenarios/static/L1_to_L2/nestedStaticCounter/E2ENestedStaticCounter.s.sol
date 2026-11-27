@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {e2eRollupId} from "../../../shared/E2EHelpers.sol";
+import {e2eRollupId, closingEtherBalance} from "../../../shared/E2EHelpers.sol";
 
 import {Script, console} from "forge-std/Script.sol";
 import {EEZ} from "../../../../../../src/EEZ.sol";
@@ -113,7 +113,7 @@ abstract contract NestedStaticActions {
             rollupId: e2eRollupId(),
             currentRoot: keccak256("l2-initial-state"),
             newRoot: keccak256("l2-state-after-nested-static"),
-            etherDelta: 0
+            newEtherBalance: closingEtherBalance(e2eRollupId(), 0)
         });
 
         // The read as it executes ON L1: read-only dispatch, sourced at the reader on L2.
@@ -181,7 +181,7 @@ abstract contract NestedStaticActions {
         nested[0] = ExpectedOutgoingCrossChainCall({
             expectedOutgoingHash: expectedL1toL2Hash(_staticHash(counterL1, readerL2), rhFire),
             incomingCalls: noL2Calls(),
-            revertedOrStaticRollingHash: bytes32(0), // no static sub-calls (empty array folds 0)
+            rollingHash: bytes32(0), // no static sub-calls (empty array folds 0)
             success: true,
             returnData: abi.encode(uint256(1))
         });

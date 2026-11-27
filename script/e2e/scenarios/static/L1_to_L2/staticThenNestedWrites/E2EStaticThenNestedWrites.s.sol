@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {e2eRollupId} from "../../../shared/E2EHelpers.sol";
+import {e2eRollupId, closingEtherBalance} from "../../../shared/E2EHelpers.sol";
 
 import {Script, console} from "forge-std/Script.sol";
 import {EEZ} from "../../../../../../src/EEZ.sol";
@@ -153,7 +153,7 @@ abstract contract StaticThenNestedWritesActions is Script {
             rollupId: e2eRollupId(),
             currentRoot: keccak256("l2-initial-state"),
             newRoot: keccak256("static-then-nested-writes-final"),
-            etherDelta: 0
+            newEtherBalance: closingEtherBalance(e2eRollupId(), 0)
         });
     }
 
@@ -219,7 +219,7 @@ abstract contract StaticThenNestedWritesActions is Script {
         nested[0] = ExpectedOutgoingCrossChainCall({
             expectedOutgoingHash: expectedL1toL2Hash(callbackHash, rhFire),
             incomingCalls: noL2Calls(),
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: RollingHashBuilder.appendNestedBegin(rhFire, callbackHash),
             success: true,
             returnData: abi.encode(uint256(1)) // Produced by the real L1 writeCallback.
         });

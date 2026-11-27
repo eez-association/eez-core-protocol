@@ -1,6 +1,6 @@
 # E2E runner guide
 
-The detailed examples and operational notes formerly in COMMANDS.md are kept here.
+Detailed examples and operational notes for the runners.
 Use [COMMANDS.md](COMMANDS.md) for the short list and [RPC.md](RPC.md) for composer
 methods, inputs and responses. Examples use the existing configuration; tuning
 settings below are existing runner options.
@@ -287,7 +287,7 @@ hashes. It then checks the deployed code and fires whatever is
 prepared and unsent (a multi-tx job whose send stopped part-way continues from
 the next raw tx); `--verify-only <run-dir>` re-syncs receipts (one batched
 re-poll) and (re)runs verification. Previously passed jobs are revalidated
-against current canonical inclusions; `SKIP_VERIFIED=1` no longer bypasses this. Jobs the prepare phase dropped keep a
+against current canonical inclusions, also with `SKIP_VERIFIED=1`. Jobs the prepare phase dropped keep a
 `.prepare-failed` marker so they stay in the fail count even on a truncated run.
 Legacy v1 manifests are rejected by `--resume` and `--resend` before network
 activity; historical runs remain readable through `--verify-only`.

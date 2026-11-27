@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {e2eRollupId} from "../../../shared/E2EHelpers.sol";
+import {e2eRollupId, closingEtherBalance} from "../../../shared/E2EHelpers.sol";
 
 // Included in automatic all/default runs; live support is checked by network verification.
 
@@ -147,8 +147,12 @@ abstract contract NestedStaticLocalWriteL2Actions is Script {
 
     function _deltas() internal view returns (RollupUpdate[] memory deltas) {
         deltas = new RollupUpdate[](1);
-        deltas[0] =
-            RollupUpdate({rollupId: e2eRollupId(), currentRoot: INITIAL_ROOT, newRoot: FINAL_ROOT, etherDelta: 0});
+        deltas[0] = RollupUpdate({
+            rollupId: e2eRollupId(),
+            currentRoot: INITIAL_ROOT,
+            newRoot: FINAL_ROOT,
+            newEtherBalance: closingEtherBalance(e2eRollupId(), 0)
+        });
     }
 
     function _l1Call(
@@ -209,7 +213,7 @@ abstract contract NestedStaticLocalWriteL2Actions is Script {
             e.expectedL1ToL2Calls[i] = ExpectedL1ToL2Call({
                 expectedL1toL2Hash: expectedL1toL2Hash(_rateHash(a), rh),
                 l2ToL1Calls: new L2ToL1Call[](0),
-                revertedOrStaticRollingHash: bytes32(0),
+                rollingHash: bytes32(0),
                 success: true,
                 returnData: abi.encode(_rateAt(i))
             });
@@ -234,7 +238,7 @@ abstract contract NestedStaticLocalWriteL2Actions is Script {
             e.expectedOutgoingCalls[i] = ExpectedOutgoingCrossChainCall({
                 expectedOutgoingHash: expectedL1toL2Hash(_quoteHash(a), rh),
                 incomingCalls: _l2Callbacks(a),
-                revertedOrStaticRollingHash: _callbackHash(i + 1),
+                rollingHash: _callbackHash(i + 1),
                 success: true,
                 returnData: _quoteResult(i + 1)
             });

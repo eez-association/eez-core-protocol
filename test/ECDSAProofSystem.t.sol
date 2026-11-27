@@ -4,6 +4,7 @@ pragma solidity ^0.8.28;
 import {Test} from "forge-std/Test.sol";
 import {Base} from "./Base.t.sol";
 import {ECDSAProofSystem} from "../src/proofSystems/ECDSAProofSystem.sol";
+import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {EEZ, ProofSystemBatchPerVerificationEntries} from "../src/EEZ.sol";
 import {ExecutionEntry, StaticExecutionEntry} from "../src/interfaces/IEEZ.sol";
@@ -33,9 +34,22 @@ contract ECDSAProofSystemTest is Test {
 
     function test_Verify_WrongSigner() public view {
         bytes32 message = keccak256("test message");
-        uint256 wrongPk = 0xBAD;
-        bytes memory proof = _sign(wrongPk, message);
-        assertFalse(verifier.verify(proof, message));
+        // The two fixture keys recover to opposite sides of the configured address.
+        assertTrue(vm.addr(1) < signerAddr);
+        assertTrue(vm.addr(9) > signerAddr);
+        assertFalse(verifier.verify(_sign(1, message), message));
+        assertFalse(verifier.verify(_sign(9, message), message));
+    }
+
+    function test_Verify_DisabledSignerAndMalformedProofs() public {
+        vm.prank(owner);
+        verifier.setSigner(address(0));
+        bytes32 message = keccak256("test message");
+        assertFalse(verifier.verify(_sign(SIGNER_PK, message), message));
+        vm.expectRevert(abi.encodeWithSelector(ECDSA.ECDSAInvalidSignatureLength.selector, 1));
+        verifier.verify(hex"00", message);
+        vm.expectRevert(ECDSA.ECDSAInvalidSignature.selector);
+        verifier.verify(new bytes(65), message);
     }
 
     function test_Constructor_EmitsSignerUpdated() public {

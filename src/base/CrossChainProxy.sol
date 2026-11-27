@@ -6,8 +6,8 @@ import {ICrossChainProxy} from "../interfaces/ICrossChainProxy.sol";
 
 /// @title CrossChainProxy
 /// @notice Proxy contract for cross-chain addresses, deployed via CREATE2
-/// @dev Stores the EEZ manager address as an immutable. Dispatch follows the OZ TransparentProxy
-///      pattern, keyed on caller AND selector: `executeOnBehalf` from the EEZ manager forwards
+/// @dev Stores the EEZ address as an immutable. Dispatch follows the OZ TransparentProxy
+///      pattern, keyed on caller AND selector: `executeOnBehalf` from EEZ forwards
 ///      directly to the destination, and the `staticCheck()` selector from the proxy itself runs
 ///      the static-context detector. Every other call, whatever its selector, is routed through
 ///      the cross-chain execution path via _fallback(). A destination that makes the proxy call
@@ -18,7 +18,7 @@ contract CrossChainProxy {
     //  Immutables
     // ──────────────────────────────────────────────
 
-    /// @notice The EEZ manager contract address (`EEZ` on L1, `EEZL2` on L2)
+    /// @notice The EEZ smart contract address (`EEZ` on L1, `EEZL2` on L2)
     address internal immutable EEZ;
 
     // ──────────────────────────────────────────────
@@ -60,18 +60,19 @@ contract CrossChainProxy {
     //  Call dispatch
     // ──────────────────────────────────────────────
 
-    /// @notice Serves `executeOnBehalf` from the EEZ manager and the `staticCheck()` self-probe; every
+    /// @notice Serves `executeOnBehalf` from EEZ and the `staticCheck()` self-probe; every
     ///         other call goes to `_fallback()`, which executes it as a cross-chain call on EEZ.
     /// @dev Check the caller before ABI decoding so selector collisions with malformed arguments
-    ///      still reach the remote fallback. Use ICrossChainProxy for the manager forwarding ABI.
+    ///      still reach the remote fallback. Use ICrossChainProxy for the EEZ forwarding ABI.
     fallback() external payable {
-        // Allow executeOnBehalf only when called by the EEZ manager.
+        // Allow executeOnBehalf only when called by EEZ.
         if (msg.sender == EEZ && msg.sig == ICrossChainProxy.executeOnBehalf.selector) {
             (address destination, uint64 callGas, bytes memory data) =
                 abi.decode(msg.data[4:], (address, uint64, bytes));
 
-            // Cap gas at the target, leaving proxy overhead outside the cap; zero means uncapped.
-            // A manager STATICCALL keeps this CALL and its descendants in static context.
+            // Forward the call to `destination`. A nonzero `callGas` caps the gas it can use; 0 means no cap.
+            // EEZ already gives this proxy call the same budget.
+            // An EEZ STATICCALL keeps this CALL and its descendants in static context.
             (bool success, bytes memory result) = callGas == 0
                 ? destination.call{value: msg.value}(data)
                 : destination.call{value: msg.value, gas: callGas}(data);
@@ -98,7 +99,7 @@ contract CrossChainProxy {
     //  Internal helpers
     // ──────────────────────────────────────────────
 
-    /// @dev Internal fallback that forwards the call to the EEZ manager as a cross-chain execution.
+    /// @dev Internal fallback that forwards the call to EEZ as a cross-chain execution.
     ///      Uses assembly return/revert which terminates the entire call context.
     ///
     ///      Static context detection: a self-call to staticCheck() attempts a transient store.

@@ -69,7 +69,7 @@ abstract contract CatchNestedRevertAfterCallbackActions is CallPatternHelpers {
         e.expectedL1ToL2Calls[0] = ExpectedL1ToL2Call(
             expectedL1toL2Hash(_l1ToL2CallHash(actorL1, actorL2, _bump(2), false), fire),
             new L2ToL1Call[](0),
-            0,
+            RH.appendNestedBegin(fire, _l1ToL2CallHash(actorL1, actorL2, _bump(2), false)),
             true,
             _result(2)
         );

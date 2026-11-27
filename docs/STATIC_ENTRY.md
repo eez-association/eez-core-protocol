@@ -27,7 +27,7 @@ Seen from the frame that carries them:
 - **Top-level mutable frame** (an `ExecutionEntry`). Callbacks to L1 go in `l2ToL1Calls`. Any
   reentrant call back into a rollup the entry proves, static included, goes in
   `expectedL1ToL2Calls` as a row — that is why the row struct has
-  `revertedOrStaticRollingHash`: the expected sub-call hash for STATIC and REVERTED rows. The
+  `rollingHash`: the expected L1 callback hash for static and mutable rows. The
   frame is an execution environment, so it can carry expected results for its nested reads.
 - **Top-level static frame** (a `StaticExecutionEntry`). Callbacks to L1 go in `l2ToL1Calls`,
   run with STATICCALL. Reentrant reads cannot be carried inside because a static frame cannot
@@ -44,9 +44,9 @@ This document complements `EXECUTION_ENTRY_SPEC.md` (how `ExecutionEntry`s are b
 A contract performs a cross-chain read by STATICCALLing the counterparty's `CrossChainProxy`.
 The proxy detects the static frame itself (`CrossChainProxy._fallback`): it self-calls
 `staticCheck()`, which attempts a transient store — `tstore` reverts inside a STATICCALL, so a
-failed self-call selects static routing. The probe uses the manager's
+failed self-call selects static routing. The probe uses EEZ's
 `STATIC_CHECK_GAS` cap (currently 1,000); insufficient probe gas can also make it fail.
-The proxy then routes to the manager's
+The proxy then routes to EEZ's
 `staticCrossChainCall(msg.sender, msg.data)` via STATICCALL (a normal frame routes to
 `executeCrossChainCall` instead).
 
@@ -72,7 +72,7 @@ validation/storage reads when `USE_GAS_LEFT`, otherwise `0`. It then branches on
 struct ExpectedL1ToL2Call {
     bytes32 expectedL1toL2Hash;          // position key: keccak256(crossChainCallHash, expectedRollingHash)
     L2ToL1Call[] l2ToL1Calls;            // this frame's OWN sub-calls, processed in order (subject to gas checks)
-    bytes32 revertedOrStaticRollingHash; // expected sub-call hash, checked for STATIC / REVERTED; must be 0 for SUCCESS
+    bytes32 rollingHash; // L1 callback checkpoint, verified before delivering the saved outcome
     bool success;                        // whether resolution returns or reverts
     bytes returnData;                    // returned on success / reverted-with when !success
 }
@@ -152,22 +152,25 @@ see [call-pattern limits](CALL_PATTERN_LIMITS.md).
    `ReentrantDestinationNotVerified`.
 2. Compute the key from the static-kind `crossChainCallHash` + live `_rollingHash`; scan
    the active table forward from `_lastL1ToL2CallConsumed`.
-3. On match → `_resolveStaticEntry(l2ToL1Calls, revertedOrStaticRollingHash, success,
+3. On match → `_resolveStaticEntry(l2ToL1Calls, rollingHash, success,
    returnData)` (§4.3); if it returns false, continue scanning. On no match → `ExecutionNotFound` on L1, `EntryNotFound(hash, callGas)`
    on L2 (a `view` frame cannot fold a
    `CALL_NOT_FOUND` divergence, so it reverts directly). A reentrant mutable CALL no-match
    instead folds the tag and returns success with empty bytes. Against an honest expected
    hash it causes `RollingHashMismatch` only if the marker survives to validation; an
-   ordinary enclosing revert can erase it. See [the reverted-probe caveat](CAVEATS.md#edge-cases).
+   ordinary enclosing revert can erase it. See [the reverted-probe caveat](CAVEATS.md#reading-proxy-call-results).
 
-**Reverted reentrant call** — `_consumeNestedCall` → `_resolveNestedReentrant`, `success == false`
+**Reverted reentrant call** — `_consumeNestedCall` → `_attemptNestedCall`, `success == false`
 row:
 
 ```
+// _attemptNestedCall (isolated self-call; any revert undoes it and the scan tries the next row)
 advance _lastL1ToL2CallConsumed past the matched row
 _rollingHashNestedBegin(crossChainCallHash)          // open the frame
-_processL2ToL1Calls(row.l2ToL1Calls)                      // run the frame's OWN sub-array, tagged schema
-require _rollingHash == row.revertedOrStaticRollingHash   // else RollingHashMismatch
+_processL2ToL1Calls(row.l2ToL1Calls)                 // run the frame's OWN sub-array, tagged schema
+require _rollingHash == row.rollingHash              // else RollingHashMismatch
+
+// back in _consumeNestedCall, once the attempt succeeded
 revert(row.returnData)                               // terminal revert
 ```
 
@@ -175,9 +178,7 @@ The terminal revert rolls back the sub-execution's **state**, the cursor advance
 rolling-hash writes in one shot (all transient/storage writes of the frame unwind with the
 EVM revert); the caller's `try/catch` observes exactly `returnData`. A `success == true` row
 takes the other branch of the same resolver: it closes the frame with `NESTED_END` into the
-host's *continuous* hash and returns the cached `returnData`. This mutable path requires
-zero `revertedOrStaticRollingHash` and is specified in `EXECUTION_ENTRY_SPEC.md`; it has no
-candidate-specific callback-hash check for successful rows.
+host's *continuous* hash and returns the cached `returnData`. EEZ and EEZL2 both check the mutable row's pre-close checkpoint for success and failure. See [execution entries](EXECUTION_ENTRY_SPEC.md).
 
 ### 4.2 Top-level (outside any execution)
 
@@ -249,7 +250,7 @@ revert is terminal, and sub-call validation errors still revert immediately.
   STATICCALL frame, and a STATICCALL to a codeless address silently returns `(true, "")` — so
   a codeless proxy reverts `StaticCallProxyNotDeployed` rather than letting the prover
   pre-hash a no-op.
-- A callback targeting the runtime manager itself is rejected with `EEZDestinationForbidden`, before the other sub-call checks.
+- A callback targeting the running EEZ contract itself is rejected with `EEZDestinationForbidden`, before the other sub-call checks.
 - Every sub-call must be marked `isStatic` with `value == 0` — dispatch is read-only whatever
   the fields say, and the untagged hash folds neither, so a mismatch reverts (`NonStaticSubCall`
   / `StaticCallWithValue`) instead of silently executing a proven state-changing call read-only.
@@ -453,7 +454,7 @@ static entries flow to the persistent `staticEntryQueue`s.
 - Matching is strictly forward from the reentrant cursor; a CALL consumes its row (cursor
   past it), a static read does not.
 - A REVERTED resolution runs its own sub-array with the tagged schema inside NESTED_BEGIN,
-  checks the sub-hash, then terminal-reverts — state, cursor, and hash all roll back with it.
+  checks the sub-hash, then reverts with its saved bytes if the checkpoint matches. A mismatch or any other failure rolls back the attempt and the scan continues. On exhaustion the mutable lookup records a miss and returns empty success. An enclosing revert can erase the marker. Entry validation checks the surviving trace.
 - No-match asymmetry: a reentrant mutable CALL no-match folds `CALL_NOT_FOUND` and returns
   success with empty bytes. Against an honest expected hash, a surviving marker rejects the
   entry at hash validation, but an ordinary enclosing revert can erase it. Explicit rollback
@@ -488,9 +489,9 @@ This is an [accepted support limit](CAVEATS.md): builders must reject or restruc
 traces whose required outcomes cannot be selected.
 
 Candidate retries spend gas even when results are gas-insensitive. A stale candidate
-can consume the budget needed by the correct one. Mutable calls also have a separate
-retry limit: an enclosing revert restores their hash/cursor, and an identical retry
-selects the first matching row without trying alternatives on a hash mismatch.
+can consume the budget needed by the correct one. Mutable calls retry the same way:
+after an enclosing revert restores their hash/cursor, an identical call tries each
+matching row and skips those whose checkpoint mismatches.
 [EEZExpressiveness tests](../test/EEZExpressiveness.t.sol) cover these cases and the
 supported static revert/local-write/retry case.
 
@@ -505,7 +506,7 @@ These are validity and execution prerequisites, in addition to candidate validat
 | Wrong cursor, root pins, call key or lookup window | L2 row expects cursor 1 while the live cursor is 0; L1 row pins R0 while the live root is R1; or a nested row lies before the forward cursor. Such rows do not match; without another matching row the read reverts. Under `USE_GAS_LEFT`, a different sampled gas value also changes the L2 call key. |
 | Wrong L1 table scope or proven rollup set | A read in the meta-hook window expects a row only in an older persistent pool, or a nested read targets a rollup absent from the active entry's proven set. Supply the row in the active pool and include the required rollup; there is no fallback to the older pool. |
 | Successful mutation during a static callback | A callback attempts `rate = 2`, emits a log or creates a contract: EVM static execution prevents it. An expected failed callback can still be represented; successful mutation cannot. |
-| Callback marked mutable or carrying ETH | A static row supplies `isStatic = false` or `value = 1`: the manager rejects it with `NonStaticSubCall` or `StaticCallWithValue`. Static callbacks must be read-only and zero-value. |
+| Callback marked mutable or carrying ETH | A static row supplies `isStatic = false` or `value = 1`: EEZ rejects it with `NonStaticSubCall` or `StaticCallWithValue`. Static callbacks must be read-only and zero-value. |
 | Rollback span inside a static row | A callback has `revertNextNCalls = 1`: rejected with `StaticCallWithRevertSpan`. An ordinary reverting read or callback is supported; mutable rollback spans are not part of static execution. |
 | Missing callback source proxy | The read would need to deploy its callback's source proxy: rejected with `StaticCallProxyNotDeployed`. Predeploy it before the static read. |
 | Insufficient execution gas | The supplied transaction cannot meet a callback's nonzero gas-cap preflight: `InsufficientCallGas`. A zero cap skips that estimate, not EVM gas limits; it does not guarantee completion. |

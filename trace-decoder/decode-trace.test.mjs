@@ -32,13 +32,13 @@ function batch(callData) {
   return {
     expectedRootPerRollup: [{ rollupId: 1, root: HASH }],
     entries: [{
-      rollupUpdates: [{ rollupId: 1, etherDelta: 0, currentRoot: HASH, newRoot: HASH }],
+      rollupUpdates: [{ rollupId: 1, newEtherBalance: 0, currentRoot: HASH, newRoot: HASH }],
       proxyEntryHash: HASH, l2ToL1Calls: [], expectedL1ToL2Calls: [],
       rollingHash: HASH, destinationRollupId: 1, success: true, returnData: "0x",
     }],
     staticEntries: [], immediateEntryCount: 0, immediateStaticEntryCount: 0,
-    proofSystems: [OTHER], rollupIdsWithProofSystems: [{ rollupId: 1, proofSystemIndexes: [0] }],
-    blobIndices: [], callData, proofs: ["0x1234"], blockNumber: 0,
+    proofSystems: [OTHER], rollupIdsWithProofSystems: [{ rollupId: 1, proofSystemIndexes: [0], builderData: ethers.ZeroHash }],
+    blobIndices: [], callData, proofs: ["0x1234"],
     bindMsgSenderInPublicInput: false,
   };
 }

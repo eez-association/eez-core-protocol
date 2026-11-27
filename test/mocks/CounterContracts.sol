@@ -199,3 +199,28 @@ contract CallTwoProxies {
         target2.increment();
     }
 }
+
+/// @notice Probes a remote call inside a frame that always reverts, carrying the call result out in
+///         the revert data, and records what it saw.
+contract RevertingProbe {
+    error ProbeResult(bool success, bytes returnData);
+
+    address public remote;
+    bytes public recorded;
+
+    constructor(address _remote) {
+        remote = _remote;
+    }
+
+    function probe() external {
+        try this.probeAndRevert() {}
+        catch (bytes memory reason) {
+            recorded = reason;
+        }
+    }
+
+    function probeAndRevert() external {
+        (bool success, bytes memory returnData) = remote.call(abi.encodeCall(Counter.increment, ()));
+        revert ProbeResult(success, returnData);
+    }
+}
