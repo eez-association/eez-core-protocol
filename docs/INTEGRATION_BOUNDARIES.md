@@ -6,13 +6,13 @@ What the node, builder, prover and deployment must handle themselves. These are 
 
 ### Proof inputs
 
-- **Per-rollup custom data.** Each L1 proof-system row carries its own `bytes32 builderData` (there is no batch-wide block selector). EEZ passes it to that rollup's `getCustomData(bytes32)` and commits only the returned bytes, keyed by rollup ID. The reference rollup contract reads it as a uint64 L1 block selector. Update batch encoders, rollup contracts and proof-input generation together.
+- **Per-rollup custom data.** `builderData` is a field of each `RollupIdWithProofSystems` row, so every participating rollup supplies its own value. EEZ passes it to that rollup's `getCustomData(bytes32)` and commits only the returned bytes, keyed by rollup ID. The reference rollup contract reads it as a uint64 L1 block selector. Update batch encoders, rollup contracts and proof-input generation together.
 - **Chain configuration is not committed.** The reference custom data carries only L1 block context. Bind the rollup's chain configuration (chain ID, system contracts, genesis, …) either in the verification key or by returning it from a custom rollup contract's `getCustomData`. The rollup ID is already bound.
 - **Forbidden markers.** Valid expected hashes never contain `CALL_NOT_FOUND` or `CALL_INSUFFICIENT_GAS`. The contracts only compare hashes, so they cannot see these markers inside one; the proof must exclude them. Tests use mock proof systems that accept everything, so they show runtime behavior, not what a real proof accepts. An ordinary revert erases these markers; `ContextResult` carries the hash across a deliberate rollback span.
 
 ### Call hashes and gas
 
-- **Gas budget per call.** A call's `gas` is the whole budget EEZ gives the proxy call; the proxy's own work and the target both come out of it. Zero means no cap. When simulating, cover both hops (EEZ to proxy, proxy to target): memory and return-data costs, cold or warm accounts, and the stipend added when ETH is sent. EEZ's pre-call gas check is only an estimate: passing it does not guarantee the target gets the full cap or completes.
+- **Gas budget per call.** A call's `gas` is the whole budget gives the call into the proxy. It pays for the proxy's execution as well as the target call. Zero means no cap. When simulating, cover both hops (EEZ to proxy, proxy to target): memory and return-data costs, cold or warm accounts, and the stipend added when ETH is sent. EEZ's pre-call gas check is only an estimate: passing it does not guarantee the target gets the full cap or completes.
 - **Which `callGas` goes into a hash.** With `USE_GAS_LEFT` enabled on L2, calls leaving the L2 (and L2 static reads) fold the observed `gasleft()` into their hash instead of `0`, so the same call can hash differently depending on where the hash is computed. L1 always uses `0`, rolling-hash `CALL_BEGIN` folds always use `0`, and, whatever `USE_GAS_LEFT` is set to, L2 checks an incoming call using that call's own `gas`. See the [call-identity table in Core §C](CORE_PROTOCOL_SPEC.md#c-action-hash-computation).
 
 ### L1 ETH
@@ -41,7 +41,7 @@ What the node, builder, prover and deployment must handle themselves. These are 
 #### L1
 
 - **Ordering between queued L2 transactions goes in the roots.** If transaction A fails, a later B still runs whenever its starting roots match, and the cursor moves past A. If B must run only after A, set B's `currentRoot` to A's `newRoot`.
-- **Alternatives for the same call let caller gas change the result.** If several entries are candidates for the same call (same `crossChainCallHash` and the same live roots), running out of gas deep inside one attempt moves on to the next match, so the caller's gas can change which one runs ([Caveats](CAVEATS.md#gas)). Every alternative must match the live state roots, so entries still run in order and none is skipped.
+- **Alternatives for the same call let caller gas change the result.** If several entries are candidates for the same call (same `crossChainCallHash` and the same live roots), running out of gas deep inside one attempt moves on to the next match, so the caller's gas can change which one runs ([Caveats](CAVEATS.md#gas)). When a later candidate succeeds,  the cursor moves past the earlier ones that failed, so they can never run. Every alternative must match the live state roots, so  root dependencies still constrain the order.
 
 #### L2
 
