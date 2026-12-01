@@ -148,6 +148,17 @@ proxy the owner. Changing fees will not help.
    sender, target, calldata, value, nonce and type exactly as quoted.
 4. If the send times out, check `eez_getCrossChainTransaction` before resending.
 
+With Foundry, send it with `cast send`, one flag per quote field (`--gas-price` is the max
+fee for an EIP-1559 transaction):
+
+```bash
+cast send <to> <calldata> --gas-limit <gas> --gas-price <maxFeePerGas> \
+  --priority-gas-price <maxPriorityFeePerGas> --nonce <quoted nonce> --rpc-url "$EEZ_L2_RPC"
+```
+
+Don't send cross-chain transactions with `forge script`: it simulates locally first, where a
+call through a proxy fails, and it picks its own gas and fees.
+
 Deployments and ordinary transfers don't need a quote; send them through the EEZ RPC with
 normal fees.
 

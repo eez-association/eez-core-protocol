@@ -65,6 +65,19 @@ Deploy your contracts and create the proxies they need with normal transactions.
 on the two chains need each other's addresses, predict them (CREATE2, or the deployer's next
 nonce) or set them once after deploying.
 
+One `forge script` can deploy on both chains, one fork per chain:
+
+```solidity
+uint256 l1 = vm.createFork(vm.envString("EEZ_L1_RPC"));
+uint256 l2 = vm.createFork(vm.envString("EEZ_L2_RPC"));
+vm.selectFork(l1); vm.startBroadcast(pk); /* deploy on L1 */                vm.stopBroadcast();
+vm.selectFork(l2); vm.startBroadcast(pk); /* deploy on L2, link to L1 */    vm.stopBroadcast();
+vm.selectFork(l1); vm.startBroadcast(pk); /* link to L2 */                  vm.stopBroadcast();
+```
+
+Run it with `--broadcast --slow`. A contract exists only on the fork it was deployed on: read
+its values while that fork is selected.
+
 ## 5. Send a cross-chain transaction
 
 1. Simulate it with `eez_debugQuoteFee` and check every call on both chains succeeds.

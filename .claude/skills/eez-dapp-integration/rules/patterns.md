@@ -126,6 +126,10 @@ function process(uint256 amount) external {
 If the result belongs to the user, save `msg.sender` in `start` and use the saved address in
 `onResult` ([pattern 5](#5-find-the-original-caller)).
 
+Calls can nest deeper. A flash loan from an L1 lender to an L2 borrower: L2 borrower → L1
+lender → L2 (bridge mints the loan), then L1 lender → L2 borrower callback → L1 (bridge
+releases the repayment), and the lender checks its balance before returning.
+
 Full file: [RoundTrip.sol](../assets/examples/RoundTrip.sol).
 
 ## 8. Use a token on another chain
