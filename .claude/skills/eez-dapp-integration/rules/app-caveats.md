@@ -79,7 +79,3 @@ the remote contract's. `delegatecall` to a proxy runs locally and doesn't go cro
 
 One transaction through the composer is all-or-nothing. Several transactions are not: a flow
 split into bridge → swap → bridge back can stop half-way. Make each step safe on its own.
-
-## Tell your users
-
-EEZ is early-stage and unaudited, and its owners can upgrade its contracts.
