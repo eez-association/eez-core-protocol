@@ -38,7 +38,7 @@ curl -sS "$EEZ_L1_RPC" -H 'Content-Type: application/json' \
     "eezRegistryAddress": "0x…",      // EEZ on L1
     "eezRollupManagerAddress": "0x…"  // the rollup's contract on L1
   },
-  "supportedNetworks": { "eezL1": 10200, "eezL2": 699169 },
+  "supportedNetworks": { "eezL1": <L1 chain ID>, "eezL2": <L2 chain ID> },
   "version": "0.1.0"
 }
 ```
@@ -71,10 +71,11 @@ Don't pass `"latest"` or `{"tracer":"callTracer"}` as you would to `debug_traceC
 | `result.diagnostics.options[].error.details` | **Why**: `reason`, decoded `message`, raw `revertData`, failing `stage` |
 | `result.diagnostics.trace.runs[]` | Simulation runs, each with a `frames[]` list of calls |
 
-**Follow your call** in a run with `purpose: "composition"`:
+**Follow your call** in the **last** run with `purpose: "composition"`; earlier runs are
+gas-estimation repeats, not separate transactions:
 
 ```bash
-jq '.result.diagnostics.trace.runs[] | select(.purpose=="composition")
+jq '[.result.diagnostics.trace.runs[] | select(.purpose=="composition")] | last
     | .frames[] | {id, parentId, chainId, from, to, crossChain,
                    selector: .input.hex[0:10], status}' debug.json
 ```
@@ -83,11 +84,11 @@ jq '.result.diagnostics.trace.runs[] | select(.purpose=="composition")
 `output.hex` is the returned bytes (decode with the called contract's ABI; `0x` is normal for
 functions that return nothing).
 
-**To see it visually**, paste the response's `result` object into the
-[EEZ dashboard debug page](https://mainnet.eez.dev/dashboard/#/debug).
+**To see it visually**, paste the response's `result` object into the EEZ dashboard's trace
+visualizer ([address](testing-and-live.md#2-eez-rpc)).
 
-- There are several runs because the composer repeats the execution while estimating gas.
-  **They are not separate transactions.** Don't add gas across frames: nested calls overlap.
+- A frame's gas includes its nested calls, so don't add gas across frames. For the total, use
+  the quote's `gas`.
 - Check `trace.truncated`, `trace.omittedRuns`, `trace.omittedFrames`, each run's `complete`
   and each input/output's `truncated` to know whether data is missing.
 - A successful simulation does not guarantee the real transaction is accepted. Get a fresh
@@ -141,18 +142,22 @@ proxy the owner. Changing fees will not help.
    | EIP-1559 `0x2` | `gas`, `maxFeePerGas`, `maxPriorityFeePerGas` |
 
    **`gas` is the gas limit** (`gasLimit = BigInt(option.gas)`); no `eth_estimateGas` needed.
-   Don't use wallet default fees. `expiresAt` (hex Unix seconds) is a suggested expiry; a quote
-   can become unusable sooner. Max cost is `value + gas × maxFeePerGas`. `requestHash`
-   identifies the quote, not a transaction.
+   Don't use wallet default fees. The quoted priority fee is far above the chain's base fee:
+   the composer raises it so a cross-chain transaction pays at least part of the cost it
+   causes (the proof, posting the batch and its calldata on L1, and the gas the composer
+   spends). Send it as quoted. `expiresAt` (hex Unix seconds) is a suggested expiry;
+   a quote can become unusable sooner. Max cost is `value + gas × maxFeePerGas`.
+   `requestHash` identifies the quote, not a transaction.
 3. Sign and send through the **same EEZ RPC** (e.g. a wallet configured with it), keeping
    sender, target, calldata, value, nonce and type exactly as quoted.
 4. If the send times out, check `eez_getCrossChainTransaction` before resending.
 
-With Foundry, send it with `cast send`, one flag per quote field (`--gas-price` is the max
-fee for an EIP-1559 transaction):
+With Foundry, send it with `cast send --async`, one flag per quote field (`--gas-price` is the
+max fee for an EIP-1559 transaction). `--async` prints the hash without waiting for a receipt,
+which can stay `null` while the composer holds the transaction; track it as in section 5:
 
 ```bash
-cast send <to> <calldata> --gas-limit <gas> --gas-price <maxFeePerGas> \
+cast send --async <to> <calldata> --gas-limit <gas> --gas-price <maxFeePerGas> \
   --priority-gas-price <maxPriorityFeePerGas> --nonce <quoted nonce> --rpc-url "$EEZ_L2_RPC"
 ```
 
@@ -164,14 +169,45 @@ normal fees.
 
 ## 5. Track
 
-Poll `eez_getCrossChainTransaction` with the source transaction hash.
+Poll `eez_getCrossChainTransaction` with the source transaction hash **until `lifecycle` is
+`terminal`**. Until then, every other field can still change.
+
+| Field | Meaning |
+| --- | --- |
+| `lifecycle` | `queued` → `in_flight` → `terminal` |
+| `ownership.state` / `.reason` | Processing state, and why it ended (e.g. `Committed`, `SimulationFailed`). |
+| `ownership.rejection.error` | Why processing stopped, when it was rejected. |
+| `ownership.canonical` | The L1 block that includes the result (for L1- and L2-started transactions). |
+| `transactions.attemptGeneration` | Which composer attempt the links below belong to. |
+| `transactions.complete` | All related transactions of **this attempt** are listed; doesn't mean their calls succeeded. |
+
+Related transactions (each is `{chainId, hash}`, with Ethereum chain IDs):
+
+| Reference | L1 → L2 (started on L1) | L2 → L1 (started on L2) |
+| --- | --- | --- |
+| `l1` | the user's transaction | the L1 posting transaction |
+| `postBatch` | the L1 batch-posting transaction | the same L1 posting transaction |
+| `l2[]` | the deliveries on L2 (see below) | the L2 system transaction that loads the table, and the user's transaction |
 
 - `eth_getTransactionByHash` / `eth_getTransactionReceipt` can return `null` while the
   composer is still holding the transaction. "Not found" does not mean rejected: the composer
   status and rejection details are in this response.
-- `transactions.complete: true` means all related transactions are listed (`transactions.l1`,
-  `transactions.l2[]`). It does **not** say their calls succeeded: check their receipts and
-  your application's state.
+- While `lifecycle` is `in_flight`, a new attempt can replace `postBatch` and `l2[]`, so they
+  can point to transactions that never land. Read them only once `lifecycle` is `terminal`.
+- Once terminal, check the listed receipts and your application's state on both chains.
+
+**Where the L2 side shows up.** In unsigned **type `0x45` system transactions** on L2, listed
+in `transactions.l2[]`, not under the user's address:
+
+- **L1-started:** one transaction per committed top-level call to L2, calling
+  `EEZL2.executeIncomingCrossChainCall`. Nested callbacks run inside it and get no transaction
+  of their own. Static reads, calls that revert on L2 and calls whose L1 frame is rolled back
+  deliver nothing, so `l2[]` can be empty.
+- **L2-started:** one transaction calling `EEZL2.loadExecutionTable`, immediately before the
+  user's transaction in the same L2 block.
+
+Type `0x45` transactions pay no fees: RPC shows `gasPrice` and the signature fields as `0x0`,
+and no `maxFeePerGas` / `maxPriorityFeePerGas`.
 
 ## What works where
 

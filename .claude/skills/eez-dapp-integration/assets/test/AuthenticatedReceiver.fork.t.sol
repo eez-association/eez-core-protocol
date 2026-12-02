@@ -8,7 +8,7 @@ import {AuthenticatedReceiver} from "../examples/AuthenticatedReceiver.sol";
 /// @notice Runs against a fork of the real L2, so it uses the real EEZL2 and real proxy addresses.
 ///         Cross-chain calls themselves need the composer and are tested on the live network.
 ///
-///   EEZ_L2=<eezL2Address from eez_composerInfo> forge test --fork-url https://eez.dev/composer/l2
+///   EEZL2_ADDRESS=<eezL2Address from eez_composerInfo> forge test --fork-url "$EEZ_L2_RPC"
 contract AuthenticatedReceiverForkTest is Test {
     IEEZL2 eez;
     uint64 l2RollupId;
@@ -16,7 +16,7 @@ contract AuthenticatedReceiverForkTest is Test {
     AuthenticatedReceiver receiver;
 
     function setUp() public {
-        eez = IEEZL2(vm.envAddress("EEZ_L2"));
+        eez = IEEZL2(vm.envAddress("EEZL2_ADDRESS"));
         l2RollupId = eez.ROLLUP_ID();
         receiver = new AuthenticatedReceiver(eez, myContractOnL1, 0); // counterpart lives on L1 (rollup 0)
     }

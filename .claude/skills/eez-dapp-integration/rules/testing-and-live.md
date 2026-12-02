@@ -20,7 +20,7 @@ Use the real test network, in two steps:
    its layout so the relative imports work), then:
 
    ```bash
-   EEZ_L2=<eezL2Address> forge test --fork-url https://eez.dev/composer/l2
+   EEZL2_ADDRESS=<eezL2Address> forge test --fork-url "$EEZ_L2_RPC"
    ```
 
    Cross-chain calls don't work on a fork, because only the composer can prepare them.
@@ -31,16 +31,18 @@ Use the real test network, in two steps:
 
 ## 2. EEZ RPC
 
-Use the **EEZ RPC** of each chain for everything: reads, deploys, ordinary transactions, and
-cross-chain transactions with their fee quotes and status.
+Use each chain's **EEZ RPC** for everything. Cross-chain transactions work only through it,
+because its composer prepares the other chain's side; a plain RPC, such as a public Chiado
+one, can't quote or send them.
 
 | | Test network | Mainnet |
 | --- | --- | --- |
 | `EEZ_L1_RPC` | `https://eez.dev/composer/l1` | `https://rollupx.eez.dev/composer/l1` |
 | `EEZ_L2_RPC` | `https://eez.dev/composer/l2` | `https://rollupx.eez.dev/composer/l2` |
+| Trace visualizer (for `eez_debugQuoteFee` results) | `https://chiadox.eez.dev/dashboard/#/visualizer?mode=trace` | `https://mainnet.eez.dev/dashboard/#/visualizer?mode=trace` |
 
-Test network chain IDs: L1 `10200`, L2 `699169`. Check `eth_chainId` before signing; for
-mainnet, read the IDs from `eez_composerInfo`.
+Don't hard-code chain IDs: read them from `eez_composerInfo` (`supportedNetworks`) and check
+`eth_chainId` on the RPC before signing.
 
 **Send a cross-chain transaction to the EEZ RPC of the chain where it starts**: `EEZ_L1_RPC`
 for L1 → L2, `EEZ_L2_RPC` for L2 → L1, with a fee quote from that same RPC.
@@ -51,12 +53,12 @@ The EEZ RPC doesn't serve `debug_trace*`. To see the calls of a cross-chain tran
 ## 3. Find the EEZ addresses
 
 Call `eez_composerInfo` on `EEZ_L1_RPC` ([how](eez-rpc.md#1-discover-contracts-and-chain-ids)).
-It gives the EEZ address on L1 and the EEZL2 address on L2. Save the EEZL2 address
-(`eezContracts.eezL2Address`) as `EEZ_L2`; the fork test uses it too. Get the L2's rollup ID
-from the chain itself:
+It gives the EEZ address on L1, the EEZL2 address on L2 and both chain IDs. Save the EEZL2
+address (`eezContracts.eezL2Address`) as `EEZL2_ADDRESS`; the fork test uses it too. Get the
+L2's rollup ID from the chain itself:
 
 ```bash
-cast call "$EEZ_L2" 'ROLLUP_ID()(uint64)' --rpc-url "$EEZ_L2_RPC"
+cast call "$EEZL2_ADDRESS" 'ROLLUP_ID()(uint64)' --rpc-url "$EEZ_L2_RPC"
 ```
 
 ## 4. Deploy
@@ -88,10 +90,11 @@ Details, the fields to use and what to do when the quote fails: [eez-rpc.md](eez
 
 ## 6. Check the result
 
-Track it with `eez_getCrossChainTransaction` ([how](eez-rpc.md#5-track)). Then confirm the
-outcome by **reading state on both chains** (balances, counters, events). The source receipt
-alone doesn't show that the other chain did its part. If you don't know whether a send went
-through, look it up by hash before sending again.
+Track it with `eez_getCrossChainTransaction` until `lifecycle` is `terminal`
+([how](eez-rpc.md#5-track)). Then confirm the outcome by **reading state on both chains**
+(balances, counters, events). The source receipt alone doesn't show that the other chain did
+its part. If you don't know whether a send went through, look it up by hash before sending
+again.
 
 ## Safety
 
