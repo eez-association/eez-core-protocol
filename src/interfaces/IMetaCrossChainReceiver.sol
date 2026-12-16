@@ -9,6 +9,6 @@ pragma solidity 0.8.34;
 interface IMetaCrossChainReceiver {
     /// @notice Drives immediate cross-chain entries during the batch-posting callback.
     /// @dev EEZ invokes this on the batch caller after attempting the leading immediate L2 transactions
-    ///      and loading the remaining immediate entries. Implementations define their own caller checks.
+    ///      and loading the remaining immediate entries.
     function executeMetaCrossChainTransactions() external;
 }

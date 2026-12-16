@@ -170,7 +170,7 @@ contract VerifiedRollupsTransientTest is Test {
         calls[0] = ExpectedL1ToL2Call({
             expectedL1toL2Hash: keccak256("row0"),
             l2ToL1Calls: new L2ToL1Call[](0),
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: bytes32(0),
             success: true,
             returnData: ""
         });

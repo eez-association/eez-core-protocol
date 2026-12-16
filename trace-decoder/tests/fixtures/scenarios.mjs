@@ -10,9 +10,9 @@ const ZERO=ethers.ZeroHash, result=app.encodeFunctionResult('increment',[1]);
 export const frame=(from,to,input='0x',calls=[],extra={})=>({type:'CALL',from,to,input,output:'0x',value:'0x0',calls,...extra});
 export const event=(chain,name,args)=>({address:M[chain],...protocol[chain].encodeEventLog(protocol[chain].getEvent(name==='CrossChainCallExecuted'&&chain==='L2'?'CrossChainCallExecuted(bytes32,address,address,bytes,uint256,uint64)':name),args)});
 export const row=(source,target,data,rid=0,extra={})=>({revertNextNCalls:0,isStatic:false,gas:0,sourceAddress:source,sourceRollupId:rid,targetAddress:target,value:0,data,...extra});
-export const l1Entry=(key,calls=[],extra={})=>({rollupUpdates:[{rollupId:1,etherDelta:0,currentRoot:ZERO,newRoot:ZERO}],proxyEntryHash:key,l2ToL1Calls:calls,expectedL1ToL2Calls:[],rollingHash:ZERO,destinationRollupId:1,success:true,returnData:result,...extra});
+export const l1Entry=(key,calls=[],extra={})=>({rollupUpdates:[{rollupId:1,newEtherBalance:0,currentRoot:ZERO,newRoot:ZERO}],proxyEntryHash:key,l2ToL1Calls:calls,expectedL1ToL2Calls:[],rollingHash:ZERO,destinationRollupId:1,success:true,returnData:result,...extra});
 export const l2Entry=(key,calls=[],extra={})=>({proxyEntryHash:key,incomingCalls:calls,expectedOutgoingCalls:[],rollingHash:ZERO,success:true,returnData:result,...extra});
-export const batch=(entries,staticEntries=[])=>({expectedRootPerRollup:[],entries,staticEntries,immediateEntryCount:0,immediateStaticEntryCount:0,proofSystems:[address(90)],rollupIdsWithProofSystems:[{rollupId:1,proofSystemIndexes:[0]}],blobIndices:[],callData:'0x',proofs:['0x'],blockNumber:0,bindMsgSenderInPublicInput:false});
+export const batch=(entries,staticEntries=[])=>({expectedRootPerRollup:[],entries,staticEntries,immediateEntryCount:0,immediateStaticEntryCount:0,proofSystems:[address(90)],rollupIdsWithProofSystems:[{rollupId:1,proofSystemIndexes:[0],builderData:ZERO}],blobIndices:[],callData:'0x',proofs:['0x'],bindMsgSenderInPublicInput:false});
 
 export function scenario({direction='L1',repeat=1,deep=false,isStatic=false,revert=false,rollback=false,ambiguous=false}={}) {
   const calls=[],txs={L1:new Map(),L2:new Map()},blocks={L1:new Map(),L2:new Map()},registry={L1:new Map(),L2:new Map()};
@@ -44,7 +44,7 @@ export function scenario({direction='L1',repeat=1,deep=false,isStatic=false,reve
     localCallbacks=[delivery('L1',callbackProxy,callback,backData,[outgoing('L1',callback,innerProxy,innerData,innerKey,0)])];
     remoteChildren=[outgoing('L2',target,backProxy,backData,backKey,0,[delivery('L2',innerSourceProxy,inner,innerData)])];
     l1Callbacks=[row(target,callback,backData,1)];
-    nestedL2=[{expectedOutgoingHash:ZERO,incomingCalls:[row(callback,inner,innerData)],revertedOrStaticRollingHash:ZERO,success:true,returnData:result}];
+    nestedL2=[{expectedOutgoingHash:ZERO,incomingCalls:[row(callback,inner,innerData)],rollingHash:ZERO,success:true,returnData:result}];
   }
   const trigger=hash(`trigger-${direction}`),posting=hash('posting'),deliveries=[];
   const entriesL1=Array.from({length:repeat},()=>l1Entry(direction==='L1'?key:ZERO,direction==='L1'?l1Callbacks:[row(source,target,data,1,{isStatic})]));

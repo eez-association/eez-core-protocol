@@ -172,6 +172,24 @@ contract EEZStaticLookupTest is Base {
         rollups.staticCrossChainCall(sourceAddr, cd);
     }
 
+    function test_StaticLookup_OnlyExactKeyAndLiveRootCanAnswer() public {
+        RollupHandle memory r = _makeRollup(bytes32(uint256(7)));
+        address proxy = rollups.createCrossChainProxy(address(target), uint64(r.id));
+        bytes memory query = abi.encodeCall(ViewTarget.getValue, ());
+        bytes32 key = _staticHash(r.id, address(target), query, sourceAddr);
+        StaticExecutionEntry[] memory rows = new StaticExecutionEntry[](5);
+        rows[0] = _staticEntry(r.id, bytes32(uint256(key) - 1), true, hex"01");
+        rows[1] = _staticEntry(r.id, bytes32(uint256(key) + 1), true, hex"02");
+        rows[2] = _staticEntry(r.id, key, true, hex"03");
+        rows[2].expectedRoots[0].root = bytes32(uint256(6));
+        rows[3] = _staticEntry(r.id, key, true, hex"04");
+        rows[3].expectedRoots[0].root = bytes32(uint256(8));
+        rows[4] = _staticEntry(r.id, key, true, hex"05");
+        _stdBatchPost(r, rows);
+        vm.prank(proxy);
+        assertEq(rollups.staticCrossChainCall(sourceAddr, query), hex"05");
+    }
+
     function test_StaticLookup_TopLevelNoMatchReverts() public {
         RollupHandle memory r = _makeRollup(bytes32(0));
         address proxyAddr = rollups.createCrossChainProxy(address(target), uint64(r.id));
@@ -373,7 +391,7 @@ contract EEZStaticLookupTest is Base {
         reentrant[0] = ExpectedL1ToL2Call({
             expectedL1toL2Hash: _expectedL1toL2Hash(innerHash, hAtFire),
             l2ToL1Calls: _emptyCalls(),
-            revertedOrStaticRollingHash: bytes32(0), // untagged static hash of an empty sub-array
+            rollingHash: bytes32(0), // untagged static hash of an empty sub-array
             success: true,
             returnData: payload
         });
@@ -386,7 +404,7 @@ contract EEZStaticLookupTest is Base {
                 uint256 rate = i == 1 ? 2 : 1;
                 reentrant[i].expectedL1toL2Hash = reentrant[0].expectedL1toL2Hash;
                 reentrant[i].l2ToL1Calls = callbacks;
-                reentrant[i].revertedOrStaticRollingHash = _hStatic(bytes32(0), true, abi.encode(rate));
+                reentrant[i].rollingHash = _hStatic(bytes32(0), true, abi.encode(rate));
                 reentrant[i].success = !(failAtOne && i == 0);
                 reentrant[i].returnData = abi.encode(rate);
             }

@@ -34,7 +34,7 @@ A scenario is written as a blob message list — nothing else. `runScenario` the
 
                  4. Blob → Table          5. Table → Blob
   ScenarioStore ──TableGenerator──▶ tables ──TableStitcher(+sidecar)──▶ BlobMessage[]    ═ input
-                                                                        (byte-identical blob)
+                                                                        (canonical input)
 
                  6. Live execution
   tables ──▶ postAndVerifyBatch / loadExecutionTable / executeIncomingCrossChainCall
@@ -55,7 +55,8 @@ Framework core (this folder, `script/blob/`):
 | `ScenarioStore.sol` | The IR — a stored call forest; messages→IR parser and IR→messages emitter |
 | `TableGenerator.sol` | **Blob → Table**: walks the forest once and builds the L1 batch entries (L2Tx hosts, origin entries, static pool, state-delta ledger, ether invariant) and each L2's units (origin groups / inbound deliveries), simulating every chain's rolling hash exactly |
 | `TableStitcher.sol` | **Table → Blob**: rebuilds the forest from tables + sidecar, matching reentrant rows by their content-addressed keys against a re-simulated live hash, and cross-checking every stored `rollingHash` |
-| `ScriptedActor.sol` | Programmable stand-in for application contracts; performs the real nested proxy calls and asserts returns in-flight |
+| `TableChecks.sol` | Checks for conflicting answers in both directions (blob → table and table → blob). For mutable L2 origin calls, the generator and stitcher check from the live cursor while walking the transaction. Committed calls advance past the selected row, while rollback makes earlier rows eligible again. |
+| `ScriptedActor.sol` | Programmable stand-in for application contracts; performs the real nested proxy calls and asserts returns in-flight. An invocation runs the first queued program for its calldata whose steps match; static answers are keyed by the actor's running program step, so a read can answer differently at different steps |
 | `BlobTranslator.sol` | One-call facade: blob ⇄ byte stream ⇄ tables (each direction a single function — see below) |
 | `BlobConstants.sol` | Shared scalar vocabulary: unit kinds, root kinds, actor step kinds, sentinels, `MAX_CALL_DEPTH`, `blobGenesisRoot` |
 | `BlobSidecar.sol` | The sidecar's data model (per-tx metadata, static call fields, sub-read results, chain ops) — shared by stitcher, translator, and harness |
@@ -74,7 +75,7 @@ Tests (`test/blob/`):
 | `BlobScenarios.t.sol` | End-to-end scenarios authored as raw message lists (shapes the DSL can't express: chain ops, callData tail, custom payloads) |
 | `DslParser.t.sol` | DSL rejection tests — every parse error with its exact `DSL line <n>: <reason>` message |
 | `BlobCodec.t.sol` | Byte-layer unit tests (round trips + one test per §5 rejection) |
-| `BlobTranslator.t.sol` | Facade round trips: blob → data → tables → data → blob, byte-identical |
+| `BlobTranslator.t.sol` | Facade round trips: blob → data → tables → data → blob, byte-identical for canonical fixtures |
 
 ## One-call conversions: `BlobTranslator`
 
@@ -86,13 +87,13 @@ no store/generator/stitcher orchestration at the call site:
 | `blobsToData(blobs)` | EIP-4844 blobs → logical byte stream (§4 unpack; padding included, the codec skips it) |
 | `dataToBlobs(blobData)` | byte stream (blob portion) → full-size blobs (§4 pack) |
 | `dataToTables(blobData, callDataTail)` | byte stream → `Tables` (decode → parse → generate) |
-| `dataFromTables(tables)` | `Tables` → byte stream + callData tail (stitch → emit → encode; byte-identical to the source stream) |
+| `dataFromTables(tables)` | `Tables` → byte stream + callData tail (stitch → emit → encode; canonical encoding) |
 | `blobsToTables` / `blobsFromTables` | the two composed end to end |
 | `messagesToTables` / `messagesFromTables` | same directions at the `BlobMessage[]` level |
 
 `Tables` bundles the L1 batch artifacts, every L2 chain's units in execution order, and
 the sidecar — so `dataToTables` output feeds `dataFromTables` directly and round-trips to
-the exact input bytes. Tables are derived with a zero callGas oracle (correct while
+the exact bytes for canonical input with the same blob padding. Accepted noncanonical encodings can re-encode differently while preserving the decoded messages. The Solidity codec requires a blob portion, including the version and close marker. Tables are derived with a zero callGas oracle (correct while
 deployments run `useGasLeft = false`; the observed-gas mode needs the harness's probe
 phase instead). Round-trip tests: `test/blob/BlobTranslator.t.sol`.
 
@@ -216,7 +217,7 @@ The DSL and table pipeline support:
   supplies a conservative system funding budget for L2 callbacks, including work
   that later reverts; this does not specify production mint/inventory policy.
 
-For example, a successful child can now be rolled back by its parent:
+For example, a successful child rolled back by its parent:
 
 ```text
 L1 call L2_A
@@ -255,10 +256,9 @@ Mutable fields/results continue to come from the tables. After reconstruction,
 canonical rollback spans are regenerated and compared with every table marker,
 so changing region metadata or dropping a required rollback cannot pass silently.
 
-**Compatibility:** the blob wire format is unchanged. The translator's `Tables.sidecar`
-ABI has changed: `SidecarStatic` includes `childCount`, static outcomes are ordered
-for every static node in DFS order, and `regions` records exact nested boundaries.
-Regenerate saved table/sidecar bundles and consumers from the updated ABI.
+The translator's `Tables.sidecar` ABI: `SidecarStatic` includes `childCount`, static
+outcomes are ordered for every static node in DFS order, and `regions` records exact
+nested boundaries. Saved table/sidecar bundles must match this ABI.
 
 ## Remaining structural and runtime limits
 
@@ -270,8 +270,7 @@ Payloads are generated uniquely, so these generic call-tree tests do not reprodu
 same-calldata retry aliasing by themselves.
 
 Supporting a shape in the DSL does not remove the runtime limits documented in
-[CALL_PATTERN_LIMITS.md](../../docs/CALL_PATTERN_LIMITS.md): identical mutable retries
-after rollback can still reselect an earlier row, gas-sensitive static outcomes may
-lack a discriminator, and candidate retries require sufficient gas. The four new
-static-local-write E2Es remain NOT LIVE YET for staged/parallel network testing and
-remain excluded from automatic `all` runs.
+[CALL_PATTERN_LIMITS.md](../../docs/CALL_PATTERN_LIMITS.md): gas-sensitive static
+outcomes may lack a discriminator, and candidate retries require sufficient gas. The
+four static-local-write E2Es are not yet run in staged/parallel network testing and
+are excluded from automatic `all` runs.

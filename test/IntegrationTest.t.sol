@@ -100,8 +100,9 @@ contract IntegrationTest is IntegrationBase {
         // L1 deferred entry: no calls, just returnData
         {
             RollupUpdate[] memory rollupUpdates = new RollupUpdate[](1);
-            rollupUpdates[0] =
-                RollupUpdate({rollupId: L2_ROLLUP_ID, currentRoot: L2_GENESIS_STATE, newRoot: newRoot, etherDelta: 0});
+            rollupUpdates[0] = RollupUpdate({
+                rollupId: L2_ROLLUP_ID, currentRoot: L2_GENESIS_STATE, newRoot: newRoot, newEtherBalance: 0
+            });
 
             L2ToL1Call[] memory calls = new L2ToL1Call[](0);
             ExpectedL1ToL2Call[] memory nestedActions = new ExpectedL1ToL2Call[](0);
@@ -217,8 +218,9 @@ contract IntegrationTest is IntegrationBase {
 
         {
             RollupUpdate[] memory rollupUpdates = new RollupUpdate[](1);
-            rollupUpdates[0] =
-                RollupUpdate({rollupId: L2_ROLLUP_ID, currentRoot: L2_GENESIS_STATE, newRoot: newRoot, etherDelta: 0});
+            rollupUpdates[0] = RollupUpdate({
+                rollupId: L2_ROLLUP_ID, currentRoot: L2_GENESIS_STATE, newRoot: newRoot, newEtherBalance: 0
+            });
 
             L2ToL1Call[] memory calls = new L2ToL1Call[](0);
             ExpectedL1ToL2Call[] memory nestedActions = new ExpectedL1ToL2Call[](0);
@@ -365,7 +367,7 @@ contract IntegrationTest is IntegrationBase {
         {
             RollupUpdate[] memory rollupUpdates = new RollupUpdate[](1);
             rollupUpdates[0] =
-                RollupUpdate({rollupId: L2_ROLLUP_ID, currentRoot: L2_GENESIS_STATE, newRoot: s1, etherDelta: 0});
+                RollupUpdate({rollupId: L2_ROLLUP_ID, currentRoot: L2_GENESIS_STATE, newRoot: s1, newEtherBalance: 0});
 
             ExpectedL1ToL2Call[] memory nestedActions = new ExpectedL1ToL2Call[](0);
 

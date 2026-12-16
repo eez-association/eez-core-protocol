@@ -45,7 +45,7 @@ Start with the [EEZ walkthrough](docs/EEZ_WALKTHROUGH.md) for the execution mode
 - [`docs/STATIC_ENTRY.md`](docs/STATIC_ENTRY.md) — static entries + reverted-call resolution semantics (nested + top-level)
 - [`docs/MULTI_PROVER_SPEC.md`](docs/MULTI_PROVER_SPEC.md) — multi-prover design rationale
 - [`docs/CAVEATS.md`](docs/CAVEATS.md) — edge cases
-- [`docs/CALL_PATTERN_LIMITS.md`](docs/CALL_PATTERN_LIMITS.md) — supported retries and remaining call-pattern limits
+- [`docs/CALL_PATTERN_LIMITS.md`](docs/CALL_PATTERN_LIMITS.md) — remaining call-pattern limits
 - [`docs/INTEGRATION_BOUNDARIES.md`](docs/INTEGRATION_BOUNDARIES.md) — builder, prover, node and deployment responsibilities
 - [`docs/EVENTS.md`](docs/EVENTS.md) — event signatures, rollback and reconstruction limits
 - [`script/blob/README.md`](script/blob/README.md) — blob ⇄ table framework: wire codec, table derivation, scenario DSL, file-based tools

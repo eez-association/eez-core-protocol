@@ -148,10 +148,10 @@ abstract contract Base is Test, TestHashes {
             idx[i] = uint64(i);
         }
         rps = new RollupIdWithProofSystems[](1);
-        rps[0] = RollupIdWithProofSystems({rollupId: uint64(rid), proofSystemIndexes: idx});
+        rps[0] = RollupIdWithProofSystems({rollupId: uint64(rid), proofSystemIndexes: idx, builderData: bytes32(0)});
     }
 
-    /// @notice Raw batch builder: every list is caller-supplied; `blockNumber = 0`, no pins,
+    /// @notice Raw batch builder: every list is caller-supplied; per-rollup context supplied by `rps`, no pins,
     ///         no blobs, empty `callData`, submitter-unbound.
     function _raw(
         ExecutionEntry[] memory entries,
@@ -166,7 +166,6 @@ abstract contract Base is Test, TestHashes {
         pure
         returns (ProofSystemBatchPerVerificationEntries memory b)
     {
-        b.blockNumber = 0;
         b.entries = entries;
         b.staticEntries = staticEntries;
         b.immediateEntryCount = immediateEntryCount;
@@ -222,8 +221,10 @@ abstract contract Base is Test, TestHashes {
         uint64[] memory idx = new uint64[](1);
         idx[0] = 0;
         RollupIdWithProofSystems[] memory rps = new RollupIdWithProofSystems[](2);
-        rps[0] = RollupIdWithProofSystems({rollupId: uint64(ridFirst), proofSystemIndexes: idx});
-        rps[1] = RollupIdWithProofSystems({rollupId: uint64(ridSecond), proofSystemIndexes: idx});
+        rps[0] =
+            RollupIdWithProofSystems({rollupId: uint64(ridFirst), proofSystemIndexes: idx, builderData: bytes32(0)});
+        rps[1] =
+            RollupIdWithProofSystems({rollupId: uint64(ridSecond), proofSystemIndexes: idx, builderData: bytes32(0)});
         b = _raw(entries, staticEntries, psList, proofs, rps, immediateEntryCount, immediateStaticEntryCount);
     }
 
@@ -309,15 +310,16 @@ abstract contract Base is Test, TestHashes {
         uint256 rid,
         bytes32 currentRoot,
         bytes32 newRoot,
-        int192 etherDelta
+        uint192 newEtherBalance
     )
         internal
         pure
         returns (RollupUpdate[] memory deltas)
     {
         deltas = new RollupUpdate[](1);
-        deltas[0] =
-            RollupUpdate({rollupId: uint64(rid), currentRoot: currentRoot, newRoot: newRoot, etherDelta: etherDelta});
+        deltas[0] = RollupUpdate({
+            rollupId: uint64(rid), currentRoot: currentRoot, newRoot: newRoot, newEtherBalance: newEtherBalance
+        });
     }
 
     /// @notice An immediate entry (`proxyEntryHash == 0`) transitioning `rid` from
@@ -328,10 +330,11 @@ abstract contract Base is Test, TestHashes {
         bytes32 newRoot
     )
         internal
-        pure
+        view
         returns (ExecutionEntry memory entry)
     {
-        entry.rollupUpdates = _oneDelta(rid, currentRoot, newRoot, 0);
+        // No calls move value, so the closing balance is the rollup's live balance.
+        entry.rollupUpdates = _oneDelta(rid, currentRoot, newRoot, uint192(_getRollupEtherBalance(rid)));
         entry.proxyEntryHash = bytes32(0);
         entry.destinationRollupId = uint64(rid);
         entry.l2ToL1Calls = _emptyCalls();
@@ -345,7 +348,7 @@ abstract contract Base is Test, TestHashes {
     ///         calls). The delta exists only so `destinationRollupId ∈ rollupUpdates` (postBatch
     ///         requires it); entries built with this helper are not consumed, so the state values
     ///         are placeholders. Useful for tests that want to verify postAndVerifyBatch flow.
-    function _emptyImmediateEntry(uint256 rid) internal pure returns (ExecutionEntry memory entry) {
+    function _emptyImmediateEntry(uint256 rid) internal view returns (ExecutionEntry memory entry) {
         entry = _immediateEntry(rid, bytes32(0), bytes32(0));
     }
 

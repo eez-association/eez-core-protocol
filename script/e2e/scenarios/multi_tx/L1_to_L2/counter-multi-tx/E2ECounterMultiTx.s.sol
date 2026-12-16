@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {e2eRollupId} from "../../../shared/E2EHelpers.sol";
+import {e2eRollupId, closingEtherBalance} from "../../../shared/E2EHelpers.sol";
 
 import {Script, console} from "forge-std/Script.sol";
 import {EEZ} from "../../../../../../src/EEZ.sol";
@@ -100,7 +100,10 @@ abstract contract CounterMultiTxActions {
         for (uint256 n = 1; n <= NUM_TXS; n++) {
             RollupUpdate[] memory deltas = new RollupUpdate[](1);
             deltas[0] = RollupUpdate({
-                rollupId: e2eRollupId(), currentRoot: _rootAfter(n - 1), newRoot: _rootAfter(n), etherDelta: 0
+                rollupId: e2eRollupId(),
+                currentRoot: _rootAfter(n - 1),
+                newRoot: _rootAfter(n),
+                newEtherBalance: closingEtherBalance(e2eRollupId(), 0)
             });
 
             entries[n - 1] = ExecutionEntry({

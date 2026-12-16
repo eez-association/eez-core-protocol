@@ -51,7 +51,7 @@ contract ExpectedL1ToL2CallTransientTest is Test {
     function roundTrip_Empty() external {
         ExpectedL1ToL2Call memory c;
         c.expectedL1toL2Hash = keccak256("hash");
-        c.revertedOrStaticRollingHash = keccak256("rolling");
+        c.rollingHash = keccak256("rolling");
         c.success = true;
         c.returnData = "";
         c.l2ToL1Calls = new L2ToL1Call[](0);
@@ -90,7 +90,7 @@ contract ExpectedL1ToL2CallTransientTest is Test {
 
         ExpectedL1ToL2Call memory c;
         c.expectedL1toL2Hash = keccak256("k");
-        c.revertedOrStaticRollingHash = keccak256("r");
+        c.rollingHash = keccak256("r");
         c.success = false;
         c.returnData = hex"cafe";
         c.l2ToL1Calls = calls;
@@ -326,7 +326,7 @@ contract ExpectedL1ToL2CallTransientTest is Test {
         cs = new ExpectedL1ToL2Call[](n);
         for (uint256 i = 0; i < n; i++) {
             cs[i].expectedL1toL2Hash = keccak256(abi.encode("fat", i));
-            cs[i].revertedOrStaticRollingHash = keccak256(abi.encode("fatRolling", i));
+            cs[i].rollingHash = keccak256(abi.encode("fatRolling", i));
             cs[i].success = true;
             cs[i].returnData = hex"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff0011223344556677";
             cs[i].l2ToL1Calls = new L2ToL1Call[](2);
@@ -348,7 +348,7 @@ contract ExpectedL1ToL2CallTransientTest is Test {
 
     function _assertEntryEq(ExpectedL1ToL2Call memory got, ExpectedL1ToL2Call memory want) internal pure {
         assertEq(got.expectedL1toL2Hash, want.expectedL1toL2Hash, "expectedL1toL2Hash");
-        assertEq(got.revertedOrStaticRollingHash, want.revertedOrStaticRollingHash, "revertedOrStaticRollingHash");
+        assertEq(got.rollingHash, want.rollingHash, "rollingHash");
         assertEq(got.success, want.success, "success");
         assertEq(got.returnData, want.returnData, "returnData");
         assertEq(got.l2ToL1Calls.length, want.l2ToL1Calls.length, "calls length");

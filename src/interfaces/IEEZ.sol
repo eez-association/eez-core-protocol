@@ -10,6 +10,7 @@ pragma solidity 0.8.34;
 struct RollupIdWithProofSystems {
     uint64 rollupId; // the rollup id
     uint64[] proofSystemIndexes; // indices into the batch's `proofSystems[]` selecting the proof systems this rollup will be verified against; strictly increasing
+    bytes32 builderData; // custom per-rollup data to be used in the rollup contract when calling getCustomData
 }
 
 /// @notice A rollup's expected root.
@@ -30,7 +31,9 @@ struct ExpectedRootPerRollup {
 ///      `[0, proofSystems.length)` and must meet that rollup's threshold (checked by its rollup contract).
 /// @dev `immediateEntryCount` / `immediateStaticEntryCount` are UNPROVEN dispatch params — not folded
 ///      into the public input, so the immediate/persistent split can be re-tuned without re-proving.
-///      One invariant is enforced on-chain: the leading run of L2Txs always executes immediately.
+///      The leading L2Tx run must sit inside the immediate prefix. Each is attempted on its own: a
+///      failure with revert data emits `L2TxSkipped` and drops the entry; if it reverts for OOG
+///      or if every entry in the run fails, the whole batch is reverted.
 struct ProofSystemBatchPerVerificationEntries {
     ExpectedRootPerRollup[] expectedRootPerRollup; // optional root assertions from the composer; any mismatch reverts the tx
     ExecutionEntry[] entries; // execution entries: immediate entries are executed in this call, remainder are saved in storage
@@ -42,7 +45,6 @@ struct ProofSystemBatchPerVerificationEntries {
     uint256[] blobIndices; // indices of the tx's EIP-4844 blobs this batch consumes
     bytes callData; // batch-scoped calldata; its hash is folded into the public input
     bytes[] proofs; // one proof per `proofSystems` entry
-    uint64 blockNumber; // L1 block the batch binds to (via `getCustomData`): 0 = none, type(uint64).max = latest
     bool bindMsgSenderInPublicInput; // true = fold msg.sender into the public input so only the submitter can land the batch (front-run protection); false = fold address(0) (anyone may submit)
 }
 
@@ -81,7 +83,7 @@ struct RollupVerification {
 ///      orphaning queued entries safe.
 struct RollupUpdate {
     uint64 rollupId; // the rollup this update applies to
-    int192 etherDelta; // net ether change for this rollup (negative when outflows exceed inflows for this entry); int192 far exceeds total ETH supply and packs with `rollupId` into one storage slot
+    uint192 newEtherBalance; // closing L1 ether balance of this rollup after the entry; uint192 far exceeds total ETH supply
     bytes32 currentRoot; // expected pre-state, checked against `rollups[rollupId].root`
     bytes32 newRoot; // post-execution root
 }
@@ -102,18 +104,16 @@ struct L2ToL1Call {
 ///         rollup during execution — resolved locally against the current execution entry.
 ///         `expectedL1toL2Hash` is `keccak256(crossChainCallHash, _rollingHash)`: the call hash
 ///         folds the whole call's params (`isStatic`, target rollup, ...), and the `_rollingHash`
-///         at the fire point pins the exact execution position.
-/// @dev Resolving a match runs its `l2ToL1Calls[]` sub-calls:
-///        - successful call: the sub-calls fold into the entry's rolling hash, wrapped in
-///          NESTED_BEGIN / NESTED_END, and `returnData` is returned;
-///        - static read: the sub-calls run via STATICCALL and are checked against
-///          `revertedOrStaticRollingHash`, then `returnData` is returned (or reverted with, if `!success`);
-///        - reverted call: the sub-calls run, are checked against `revertedOrStaticRollingHash`,
-///          then everything reverts with `returnData`, rolling their state back.
+///         at the fire point pins the execution position.
+/// @dev Resolving a match runs its `l2ToL1Calls` and checks the resulting hash against `rollingHash`;
+///      if the attempt fails, the next matching expected call is tried. Once one validates:
+///        - successful call: NESTED_END is folded and `returnData` is returned;
+///        - static read: `returnData` is returned (or reverted with, if `!success`);
+///        - reverted call: everything reverts with `returnData`, rolling the calls' state back.
 struct ExpectedL1ToL2Call {
     bytes32 expectedL1toL2Hash; // position key: keccak256(crossChainCallHash, expectedRollingHash)
-    L2ToL1Call[] l2ToL1Calls; // this frame's sub-calls; a failed _hasEnoughCallGas check stops the array and marks the rolling hash
-    bytes32 revertedOrStaticRollingHash; // expected rolling hash of the frame's sub-calls for static reads / reverted calls; must be bytes32(0) for a successful call (checked on-chain)
+    L2ToL1Call[] l2ToL1Calls; // calls this reentrant call makes back into L1, run in order; a failed _hasEnoughCallGas check stops the array and marks the rolling hash
+    bytes32 rollingHash; // expected hash after running `l2ToL1Calls`. Static call: hash of their results only, starting from 0. Other calls: the entry's running `_rollingHash` at that point, including this call's start marker and its sub-calls but not its end marker
     bool success; // indicates whether the reentrant call returns or reverts
     bytes returnData; // pre-computed return value (revert payload when !success)
 }
@@ -131,7 +131,7 @@ struct ExecutionEntry {
     bytes32 proxyEntryHash; // inbound proxy-entry call hash (crossChainCallHash); bytes32(0) for L2 txs
     L2ToL1Call[] l2ToL1Calls; // L2→L1 calls to be executed, run in order; reentrant frames (nested L1→L2 calls) carry their own L2→L1 calls
     ExpectedL1ToL2Call[] expectedL1ToL2Calls; // pre-computed results for reentrant L1→L2 calls
-    bytes32 rollingHash; // expected rolling hash, which contains all calls (including the ones inside expectedL1ToL2Calls), their return/revert values
+    bytes32 rollingHash; // expected hash after all executed non-reverted calls and expected calls
     uint64 destinationRollupId; // rollup this entry is destined for — published into that rollup's queue, and only consumable by a call targeting that rollup or by `executeL2Txs` for that rollup
     bool success; // indicates whether the entry returns or reverts
     bytes returnData; // return data of the whole execution (revert payload when !success)

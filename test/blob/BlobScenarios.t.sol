@@ -6,8 +6,10 @@ import {BlobMessage, Msg, MsgList} from "../../script/blob/BlobMessages.sol";
 import {ScenarioStore} from "../../script/blob/ScenarioStore.sol";
 import {ScriptedActor} from "../../script/blob/ScriptedActor.sol";
 import {TableGenerator} from "../../script/blob/TableGenerator.sol";
-import {StaticExecutionEntryL2} from "../../src/interfaces/IEEZL2.sol";
-import {ExecutionEntry} from "../../src/interfaces/IEEZ.sol";
+import {TableStitcher} from "../../script/blob/TableStitcher.sol";
+import {TableChecks} from "../../script/blob/TableChecks.sol";
+import {StaticExecutionEntryL2, ExecutionEntry as L2ExecutionEntry} from "../../src/interfaces/IEEZL2.sol";
+import {ExecutionEntry, StaticExecutionEntry} from "../../src/interfaces/IEEZ.sol";
 
 /// @title BlobScenarios
 /// @notice End-to-end scenarios: each test authors ONLY a blob message stream
@@ -105,6 +107,23 @@ contract BlobScenarios is BlobScenarioBase {
 
         assertEq(actorC.execCount(), 1, "C really executed on L1");
         assertEq(driverA.execCount(), 1, "origin driver ran once");
+    }
+
+    function test_SequentialIdenticalL2CallsReturnDifferentValues() public {
+        MsgList memory l = Msg.list(7);
+        BlobMessage memory increment =
+            Msg.call(0, address(driverA), address(actorC), 0, abi.encodeWithSignature("increment()"));
+        Msg.push(l, Msg.initiate(L2A, "rlp-tx"));
+        Msg.push(l, increment);
+        Msg.push(l, Msg.returnSuccess(abi.encode(uint256(1))));
+        Msg.push(l, increment);
+        Msg.push(l, Msg.returnSuccess(abi.encode(uint256(2))));
+        Msg.push(l, Msg.finish());
+        Msg.push(l, Msg.closeBlobStream());
+        runScenario(Msg.done(l));
+
+        assertEq(managers[L2A].entryIndex(), 2);
+        assertEq(actorC.execCount(), 2);
     }
 
     function test_L2ACallsL2B() public {
@@ -329,11 +348,163 @@ contract BlobScenarios is BlobScenarioBase {
         assertEq(actorB.execCount(), 0, "B executed but the region rolled its state back");
     }
 
+    /// @dev L1 → L2A batch(): actorA calls L1 f() twice, the first time inside a
+    ///      Snapshot…Revert region. Each f() reads getAmount() back from actorA, which
+    ///      answers 100 and then 5 (its state changed between the two steps).
+    function _identicalCallsAfterRollback(
+        uint256 secondAnswer,
+        uint256 secondReturn
+    )
+        internal
+        view
+        returns (BlobMessage[] memory)
+    {
+        bytes memory f = abi.encodeWithSignature("f()");
+        bytes memory getAmount = abi.encodeWithSignature("getAmount()");
+        MsgList memory l = Msg.list(16);
+        Msg.push(l, Msg.initiate(0, "tx-data"));
+        Msg.push(l, Msg.call(L2A, address(driverL1), address(actorA), 0, abi.encodeWithSignature("batch()")));
+        Msg.push(l, Msg.snapshot());
+        Msg.push(l, Msg.call(0, address(actorA), address(actorC), 0, f));
+        Msg.push(l, Msg.staticCall(L2A, address(actorC), address(actorA), getAmount));
+        Msg.push(l, Msg.returnSuccess(abi.encode(uint256(100))));
+        Msg.push(l, Msg.returnSuccess(abi.encode(uint256(100))));
+        Msg.push(l, Msg.revertMarker());
+        Msg.push(l, Msg.call(0, address(actorA), address(actorC), 0, f));
+        Msg.push(l, Msg.staticCall(L2A, address(actorC), address(actorA), getAmount));
+        Msg.push(l, Msg.returnSuccess(abi.encode(secondAnswer)));
+        Msg.push(l, Msg.returnSuccess(abi.encode(secondReturn)));
+        Msg.push(l, Msg.returnSuccess(""));
+        Msg.push(l, Msg.finish());
+        Msg.push(l, Msg.closeBlobStream());
+        return Msg.done(l);
+    }
+
+    /// @notice Two identical f() rows share L2A's key (the region restores the rolling hash)
+    ///         and differ only in their checkpoints. The second f() selects the second row:
+    ///         the first row's getAmount() callback now answers 5, not 100.
+    function test_IdenticalCallsAfterRollback() public {
+        BlobMessage[] memory msgs = _identicalCallsAfterRollback(5, 5);
+        runScenario(msgs);
+
+        assertEq(actorA.execCount(), 1, "batch() committed once");
+        assertEq(actorC.execCount(), 1, "only the second f() survives on L1");
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════
+    //  Conflicting answers for identical inputs (TableChecks)
+    // ═══════════════════════════════════════════════════════════════════════
+
+    function _repeatedL2CallAfterRollback(uint256 retryAnswer) internal view returns (BlobMessage[] memory) {
+        MsgList memory l = Msg.list(11);
+        BlobMessage memory call =
+            Msg.call(0, address(driverA), address(actorC), 0, abi.encodeWithSignature("increment()"));
+        Msg.push(l, Msg.initiate(L2A, "rlp-tx"));
+        Msg.push(l, Msg.snapshot());
+        Msg.push(l, call);
+        Msg.push(l, Msg.returnSuccess(abi.encode(uint256(1))));
+        Msg.push(l, Msg.revertMarker());
+        Msg.push(l, call);
+        Msg.push(l, Msg.returnSuccess(abi.encode(retryAnswer)));
+        Msg.push(l, Msg.staticCall(0, address(driverA), address(actorC), abi.encodeWithSignature("read()")));
+        Msg.push(l, Msg.returnSuccess(abi.encode(uint256(1))));
+        Msg.push(l, Msg.finish());
+        Msg.push(l, Msg.closeBlobStream());
+        return Msg.done(l);
+    }
+
+    function test_RolledBackL2CallReusesFirstRowAndPinsStaticRead() public {
+        runScenario(_repeatedL2CallAfterRollback(1));
+        assertEq(managers[L2A].entryIndex(), 1);
+        assertEq(actorC.execCount(), 1);
+    }
+
+    function test_RolledBackL2CallRejectsConflictingRetryAnswer() public {
+        ScenarioStore store = new ScenarioStore();
+        store.fromMessages(_repeatedL2CallAfterRollback(2));
+        TableGenerator gen = new TableGenerator();
+        uint64[] memory gasByNode = new uint64[](store.nodeCount());
+        vm.expectRevert(
+            abi.encodeWithSelector(TableChecks.ConflictingAnswers.selector, "L2 entry", type(uint256).max, 0, 1)
+        );
+        gen.generate(store, gasByNode);
+    }
+
+    /// @notice Both getAmount() reads answer 100, so the two f() rows share key AND
+    ///         checkpoint, yet f() returns 100 and then 7: the generator rejects the table.
+    function test_GeneratorRejectsConflictingRows() public {
+        ScenarioStore store = new ScenarioStore();
+        store.fromMessages(_identicalCallsAfterRollback(100, 7));
+        TableGenerator gen = new TableGenerator();
+        uint64[] memory gasByNode = new uint64[](store.nodeCount());
+        vm.expectRevert(abi.encodeWithSelector(TableChecks.ConflictingAnswers.selector, "L2 reentrant row", 0, 0, 1));
+        gen.generate(store, gasByNode);
+    }
+
+    /// @notice The stitcher rejects an L2 table whose two f() rows are given the same checkpoint.
+    function test_StitcherRejectsConflictingRows() public {
+        (,, address genAddr) = _generateTables(_identicalCallsAfterRollback(5, 5));
+        TableGenerator gen = TableGenerator(genAddr);
+        uint256 unit;
+        while (gen.unitTag(unit).chainId != L2A) unit++;
+        L2ExecutionEntry[] memory entries = gen.unitEntries(unit);
+        entries[0].expectedOutgoingCalls[1].rollingHash = entries[0].expectedOutgoingCalls[0].rollingHash;
+        uint8 kind = gen.unitTag(unit).kind;
+        StaticExecutionEntryL2[] memory statics = gen.unitStatics(unit);
+
+        TableStitcher stitcher = new TableStitcher();
+        vm.expectRevert(abi.encodeWithSelector(TableChecks.ConflictingAnswers.selector, "L2 reentrant row", 0, 0, 1));
+        stitcher.loadUnit(L2A, kind, entries, statics);
+    }
+
+    /// @notice Two L1 entries for the same call and execution that return different data.
+    function test_StitcherRejectsConflictingEntries() public {
+        MsgList memory l = Msg.list(8);
+        Msg.push(l, Msg.initiate(0, "tx-data"));
+        Msg.push(l, Msg.call(L2A, address(driverL1), address(actorA), 0, abi.encodeWithSignature("doA()")));
+        Msg.push(l, Msg.returnSuccess(abi.encode(uint256(7))));
+        Msg.push(l, Msg.finish());
+        Msg.push(l, Msg.closeBlobStream());
+        (ExecutionEntry[] memory one,,) = _generateTables(Msg.done(l));
+        ExecutionEntry[] memory entries = new ExecutionEntry[](2);
+        entries[0] = one[0];
+        entries[1] = abi.decode(abi.encode(one[0]), (ExecutionEntry)); // a copy, not an alias
+        entries[1].returnData = abi.encode(uint256(8));
+
+        TableStitcher stitcher = new TableStitcher();
+        vm.expectRevert(
+            abi.encodeWithSelector(TableChecks.ConflictingAnswers.selector, "L1 entry", type(uint256).max, 0, 1)
+        );
+        stitcher.loadL1(entries, new StaticExecutionEntry[](0));
+    }
+
+    /// @notice Two L1 static rows for the same read and pinned roots that return different data.
+    function test_StitcherRejectsConflictingStaticEntries() public {
+        MsgList memory l = Msg.list(8);
+        Msg.push(l, Msg.initiate(0, "tx-data"));
+        Msg.push(l, Msg.staticCall(L2A, address(driverL1), address(actorA), abi.encodeWithSignature("peekA()")));
+        Msg.push(l, Msg.returnSuccess(abi.encode(uint256(99))));
+        Msg.push(l, Msg.finish());
+        Msg.push(l, Msg.closeBlobStream());
+        (,, address genAddr) = _generateTables(Msg.done(l));
+        StaticExecutionEntry[] memory one = TableGenerator(genAddr).l1StaticEntries();
+        StaticExecutionEntry[] memory statics = new StaticExecutionEntry[](2);
+        statics[0] = one[0];
+        statics[1] = abi.decode(abi.encode(one[0]), (StaticExecutionEntry)); // a copy, not an alias
+        statics[1].returnData = abi.encode(uint256(98));
+
+        TableStitcher stitcher = new TableStitcher();
+        vm.expectRevert(
+            abi.encodeWithSelector(TableChecks.ConflictingAnswers.selector, "L1 static entry", type(uint256).max, 0, 1)
+        );
+        stitcher.loadL1(new ExecutionEntry[](0), statics);
+    }
+
     // ═══════════════════════════════════════════════════════════════════════
     //  7. Value transfer
     // ═══════════════════════════════════════════════════════════════════════
 
-    /// @notice L1 → L2A with 1 ether: the L1 entry's etherDelta credits L2A's rollup
+    /// @notice L1 → L2A with 1 ether: the L1 entry's newEtherBalance credits L2A's rollup
     ///         balance; the system mints the value on L2A by attaching it, and the
     ///         target actor really receives it.
     function test_CallWithValue() public {

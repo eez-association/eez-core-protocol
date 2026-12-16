@@ -10,7 +10,7 @@ import {ExpectedL1ToL2Call, L2ToL1Call} from "../interfaces/IEEZ.sol";
 ///      walk with length-prefixed dynamic regions, so a load replays what the store wrote:
 ///
 ///        slot+0  expectedL1toL2Hash
-///        slot+1  revertedOrStaticRollingHash
+///        slot+1  rollingHash
 ///        slot+2  success (0/1)
 ///        slot+3  returnData.length L          ── then ceil(L/32) data words
 ///        slot+x  l2ToL1Calls.length N         ── then N encoded calls
@@ -87,7 +87,7 @@ abstract contract ExpectedL1ToL2CallTransient {
     /// @return First slot after the serialized row.
     function _store(uint256 slot, ExpectedL1ToL2Call calldata c) private returns (uint256) {
         _tstore(slot, uint256(c.expectedL1toL2Hash));
-        _tstore(slot + 1, uint256(c.revertedOrStaticRollingHash));
+        _tstore(slot + 1, uint256(c.rollingHash));
         _tstore(slot + 2, c.success ? 1 : 0);
 
         slot = _storeBytes(slot + 3, c.returnData);
@@ -106,7 +106,7 @@ abstract contract ExpectedL1ToL2CallTransient {
     /// @return First slot after the serialized row.
     function _load(uint256 slot) private view returns (ExpectedL1ToL2Call memory c, uint256) {
         c.expectedL1toL2Hash = bytes32(_tload(slot));
-        c.revertedOrStaticRollingHash = bytes32(_tload(slot + 1));
+        c.rollingHash = bytes32(_tload(slot + 1));
         c.success = _tload(slot + 2) != 0;
 
         (c.returnData, slot) = _loadBytes(slot + 3);

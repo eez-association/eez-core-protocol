@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {e2eRollupId} from "../../../shared/E2EHelpers.sol";
+import {e2eRollupId, closingEtherBalance} from "../../../shared/E2EHelpers.sol";
 
 import {Script, console} from "forge-std/Script.sol";
 import {EEZ} from "../../../../../../src/EEZ.sol";
@@ -137,7 +137,7 @@ abstract contract ReentrantActions {
             rollupId: e2eRollupId(),
             currentRoot: keccak256("l2-initial-state"),
             newRoot: keccak256("l2-state-after-reentrant"),
-            etherDelta: 0
+            newEtherBalance: closingEtherBalance(e2eRollupId(), 0)
         });
 
         bytes32 proxyEntryHash = _sharedProxyEntryHash(rcL2, rcL1);
@@ -171,7 +171,7 @@ abstract contract ReentrantActions {
         nested[0] = ExpectedL1ToL2Call({
             expectedL1toL2Hash: expectedL1toL2Hash(cch0, rhFire),
             l2ToL1Calls: noCalls(), // rcL2.dC(0) makes no calls back to L1
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: RollingHashBuilder.appendNestedBegin(rhFire, cch0),
             success: true,
             // rcL2.dC(0) returns ++count == 1.
             returnData: abi.encode(uint256(1))
@@ -235,6 +235,7 @@ abstract contract ReentrantActions {
         rh = RollingHashBuilder.appendNestedBegin(rh, cch1);
         rh = RollingHashBuilder.appendCallBegin(rh, cch0); // incoming sub-call dC(0) begins
         rh = RollingHashBuilder.appendCallEnd(rh, true, abi.encode(uint256(1))); // dC(0) returns 1
+        bytes32 checkpoint = rh;
         rh = RollingHashBuilder.appendNestedEnd(rh);
         rh = RollingHashBuilder.appendCallEnd(rh, true, abi.encode(uint256(2))); // dC(2) returns 2
 
@@ -242,7 +243,7 @@ abstract contract ReentrantActions {
         nested[0] = ExpectedOutgoingCrossChainCall({
             expectedOutgoingHash: expectedL1toL2Hash(cch1, rhFire),
             incomingCalls: frameSub,
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: checkpoint,
             success: true,
             // rcL1.dC(1) returns ++count == 1.
             returnData: abi.encode(uint256(1))

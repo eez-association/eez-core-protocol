@@ -12,6 +12,7 @@ import {StaticRoundTripFailureReader} from "../../../../../../test/mocks/StaticR
 import {ComputeExpectedBase} from "../../../shared/ComputeExpectedBase.sol";
 import {
     e2eRollupId,
+    closingEtherBalance,
     output,
     getOrCreateProxy,
     immediateSingleRollupBatch,
@@ -50,7 +51,7 @@ abstract contract TopLevelStaticReentrantMissingProxyCaughtL2Actions is
             rollupId: e2eRollupId(),
             currentRoot: keccak256("l2-initial-state"),
             newRoot: keccak256("l2-state-after-caught-static-failure"),
-            etherDelta: 0
+            newEtherBalance: closingEtherBalance(e2eRollupId(), 0)
         });
         entries = new ExecutionEntry[](1);
         entries[0] = ExecutionEntry({

@@ -28,8 +28,8 @@ Each type's exact byte layout is defined inline with the type in §2.
 
 These conventions apply across the per-type layouts in §2:
 
-* All message scalar values are **little-endian, fixed-width**: `u8`/`u16`/`u32`/`u64`/`u128`/`u256`
-  as written, `bool` is one byte, `address` is 20 bytes.
+* Unsigned integers use their stated fixed width in little-endian order. A boolean occupies one byte.
+  An address is its 20 raw bytes, most significant byte first, in the same order as its hexadecimal spelling.
 * A `bytes` field is encoded as **protobuf** encodes its own `bytes` fields — a
   [varint](https://protobuf.dev/programming-guides/encoding/#varints) length, then
   exactly that many payload bytes:
@@ -58,7 +58,7 @@ These conventions apply across the per-type layouts in §2:
   **Zero-blob batches (calldata only).** If the batch contains no blobs, the stream
   starts directly in `callData` with the protocol version byte (`00`), followed by
   messages. `CloseBlobStream` MUST be omitted: there is no blob portion to close.
-  The stream ends at the end of `callData`, with no padding.
+  The stream ends at the end of `callData`, with no padding. The Solidity reference codec currently supports only streams with a blob portion. Its decoder rejects an empty blob portion with `EmptyStream` before reading calldata.
 
 ### 1.2 The current executing rollup (context stack)
 

@@ -34,8 +34,8 @@ Sequence chosen so that a later test's failure usually indicates a genuinely new
 Implemented today:
 1. `counter` — L1→L2 simplest, single deferred entry (no calls, no nested)
 2. `counterL2` — L2→L1 mirror (`loadExecutionTable` + proxy trigger on L2)
-3. `bridge` — L1→L2 with value + `etherDelta` state delta
-4. `bridgeL2` — L2→L1 ETH release (0.001 ether): the L2 trigger burns the value and the immediate zero-hash L2Tx entry releases it to the receiver (`etherDelta -`, receiver-balance assert). A release needs PRIOR escrow: local mode sets it directly on the anvil node (`anvil_setBalance` + `anvil_setStorageAt`, self-checked — `_fundEscrow`); network mode needs the devnet to already hold escrow for rollup 1, guaranteed in a full sequential run because `bridge` (1-ether deposit) sorts first
+3. `bridge` — L1→L2 with value + `newEtherBalance` credit
+4. `bridgeL2` — L2→L1 ETH release (0.001 ether): the L2 trigger burns the value and the immediate zero-hash L2Tx entry releases it to the receiver (`newEtherBalance` lowered by the amount, receiver-balance assert). A release needs PRIOR escrow: local mode sets it directly on the anvil node (`anvil_setBalance` + `anvil_setStorageAt`, self-checked — `_fundEscrow`); network mode needs the devnet to already hold escrow for rollup 1, guaranteed in a full sequential run because `bridge` (1-ether deposit) sorts first
 5. `multi-call-twice` — two deferred entries with **same** `proxyEntryHash` consumed sequentially
 6. `multi-call-twiceL2` — L2→L1 mirror of `multi-call-twice` (two L2 source entries, one zero-hash L1 entry with 2 calls)
 7. `multi-call-two-diff` — two deferred entries with **different** `proxyEntryHash`es

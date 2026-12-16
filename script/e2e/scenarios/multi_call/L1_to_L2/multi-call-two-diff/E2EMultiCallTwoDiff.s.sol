@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {e2eRollupId} from "../../../shared/E2EHelpers.sol";
+import {e2eRollupId, closingEtherBalance} from "../../../shared/E2EHelpers.sol";
 
 import {Script, console} from "forge-std/Script.sol";
 import {EEZ} from "../../../../../../src/EEZ.sol";
@@ -84,7 +84,7 @@ abstract contract TwoDiffActions {
             rollupId: e2eRollupId(),
             currentRoot: keccak256("l2-initial-state"),
             newRoot: keccak256("l2-state-after-two-diff-1"),
-            etherDelta: 0
+            newEtherBalance: closingEtherBalance(e2eRollupId(), 0)
         });
 
         RollupUpdate[] memory deltas2 = new RollupUpdate[](1);
@@ -92,7 +92,7 @@ abstract contract TwoDiffActions {
             rollupId: e2eRollupId(),
             currentRoot: keccak256("l2-state-after-two-diff-1"),
             newRoot: keccak256("l2-state-after-two-diff-2"),
-            etherDelta: 0
+            newEtherBalance: closingEtherBalance(e2eRollupId(), 0)
         });
 
         // No L1 top-level calls (the real increments run on L2 and return cached values), so each

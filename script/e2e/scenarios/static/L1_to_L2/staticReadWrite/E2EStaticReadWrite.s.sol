@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {e2eRollupId} from "../../../shared/E2EHelpers.sol";
+import {e2eRollupId, closingEtherBalance} from "../../../shared/E2EHelpers.sol";
 
 import {Script, console} from "forge-std/Script.sol";
 import {EEZ} from "../../../../../../src/EEZ.sol";
@@ -101,8 +101,12 @@ abstract contract StaticReadWriteActions {
 
     function _l1Entries(address counter, address reader) internal view returns (ExecutionEntry[] memory entries) {
         RollupUpdate[] memory updates = new RollupUpdate[](1);
-        updates[0] =
-            RollupUpdate({rollupId: e2eRollupId(), currentRoot: _initialRoot(), newRoot: _finalRoot(), etherDelta: 0});
+        updates[0] = RollupUpdate({
+            rollupId: e2eRollupId(),
+            currentRoot: _initialRoot(),
+            newRoot: _finalRoot(),
+            newEtherBalance: closingEtherBalance(e2eRollupId(), 0)
+        });
         bytes32 key = _key(false, counter, reader);
         entries = new ExecutionEntry[](1);
         entries[0] = ExecutionEntry({

@@ -198,6 +198,9 @@ abstract contract CallPatternHelpers is E2ERollupConfig {
         _endL1Call(h, true, _result(result));
     }
 
+    /// @dev `subHash` is the row's `rollingHash`. Static rows: untagged fold of the callbacks.
+    ///      Mutable rows: the checkpoint after NESTED_BEGIN + callbacks. Computed here when there are
+    ///      no callbacks; a mutable row with callbacks must pass it (their results are not known here).
     function _expectedL1ToL2Call(
         L1EntryBuilder memory h,
         bytes memory data,
@@ -211,8 +214,12 @@ abstract contract CallPatternHelpers is E2ERollupConfig {
         internal
         view
     {
+        bytes32 callHash = _l1ToL2CallHash(h.a1, h.a2, data, isStatic);
+        if (!isStatic && callbacks.length == 0) subHash = RH.appendNestedBegin(fire, callHash);
+        // Only a static row without callbacks has a zero rollingHash (empty untagged fold).
+        require(subHash != bytes32(0) || (isStatic && callbacks.length == 0), "row needs its rollingHash");
         h.rows[h.nestedCount++] = ExpectedL1ToL2Call(
-            expectedL1toL2Hash(_l1ToL2CallHash(h.a1, h.a2, data, isStatic), fire), callbacks, subHash, success, result
+            expectedL1toL2Hash(callHash, fire), callbacks, subHash, success, result
         );
     }
 

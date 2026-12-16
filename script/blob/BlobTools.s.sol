@@ -206,8 +206,8 @@ contract BlobTools is DslScenarioBase {
                         vm.toString(u.currentRoot),
                         " -> ",
                         vm.toString(u.newRoot),
-                        " ether=",
-                        vm.toString(u.etherDelta)
+                        " newEtherBalance=",
+                        vm.toString(u.newEtherBalance)
                     )
                 );
             }

@@ -13,6 +13,7 @@ for the exact scripts in the test file.
 | `A`, `B` | rollup ids of L2_A (= 1) and L2_B (= 2); L1 is rollup id 0 |
 | `G_A` | L2_A's pre-tx root (`keccak("blobfw-genesis", A)` on a fresh harness) |
 | `S1_A` | L2_A's post-tx root |
+| `E_A` | L2_A's L1 ether balance before the entry (`TableGenerator.GENESIS_ETHER_BALANCE` on a fresh harness); with no value moved, `newEtherBalance == E_A` |
 | `driver_X` | the tx's origin driver actor on chain X (fires the root calls) |
 | `target_X` | the call-target actor on chain X |
 | `cch(...)` | `computeCrossChainCallHash(isStatic, src, srcRid, dst, dstRid, value, 0, data)` — the destination-kind hash (`callGas = 0`); every hash in the L1 batch uses it |
@@ -65,7 +66,7 @@ An L2_A transaction with no cross-chain calls (raw messages:
 
 ```
 entries = [{
-    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, etherDelta: 0 }],
+    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, newEtherBalance: E_A }],
     proxyEntryHash      = 0x0,                    // pure L2 tx — the L2Tx host
     destinationRollupId = A,
     l2ToL1Calls         = [],                     // nothing lands on L1
@@ -88,7 +89,7 @@ natively; L1 only advances the root.
 
 ```
 entries = [{
-    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, etherDelta: 0 }],
+    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, newEtherBalance: E_A }],
     proxyEntryHash      = cch(false, driver_L1, 0, target_A, A, 0, callData),
     destinationRollupId = A,
     l2ToL1Calls         = [],                     // the call executes on L2_A, not L1
@@ -113,7 +114,7 @@ and was proven.
 
 ```
 entries = [{
-    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, etherDelta: 0 }],
+    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, newEtherBalance: E_A }],
     proxyEntryHash      = 0x0,                    // L2Tx host
     destinationRollupId = A,
     l2ToL1Calls         = [{
@@ -169,7 +170,7 @@ batch replacing the queue can also invalidate it within the verification block.
 
 ```
 entries = [{
-    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, etherDelta: 0 }],
+    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, newEtherBalance: E_A }],
     proxyEntryHash      = 0x0,                    // L2Tx host
     destinationRollupId = A,
     l2ToL1Calls         = [{                      // the read REALLY runs on L1
@@ -205,7 +206,7 @@ suffices.
 
 ```
 entries = [{
-    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, etherDelta: 0 }],
+    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, newEtherBalance: E_A }],
     proxyEntryHash      = cch(false, driver_L1, 0, target_A, A, 0, rootData),
     destinationRollupId = A,
     l2ToL1Calls         = [{                      // the callback REALLY runs on L1
@@ -234,7 +235,7 @@ in its own `l2ToL1Calls` — consuming the entry executes it live on L1.
 
 ```
 entries = [{
-    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, etherDelta: 0 }],
+    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, newEtherBalance: E_A }],
     proxyEntryHash      = 0x0,                    // L2Tx host
     destinationRollupId = A,
     l2ToL1Calls         = [{                      // the root call A→L1
@@ -245,7 +246,7 @@ entries = [{
     expectedL1ToL2Calls = [{                      // unified reentrant table: SUCCESS row
         expectedL1toL2Hash        = H( cch_nested, h1 ),  // position key: fired right after CALL_BEGIN
         l2ToL1Calls               = [],           // the frame has no sub-calls of its own
-        revertedOrStaticRollingHash = 0x0,
+        rollingHash               = h2,           // checkpoint: after NESTED_BEGIN + sub-calls
         success                   = true,
         returnData                = "dsl.ret#1",  // L2_A's pre-computed callback result
     }],
@@ -274,7 +275,7 @@ point. The frame opens `NESTED_BEGIN`, runs its (empty) sub-array, commits with
 
 ```
 entries = [{
-    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, etherDelta: 0 }],
+    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, newEtherBalance: E_A }],
     proxyEntryHash      = cch(false, driver_L1, 0, target_A, A, 0, rootData),
     destinationRollupId = A,
     l2ToL1Calls         = [{
@@ -306,7 +307,7 @@ only its state effects are impossible by construction.
 
 ```
 entries = [{
-    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, etherDelta: 0 }],
+    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, newEtherBalance: E_A }],
     proxyEntryHash      = 0x0,                    // L2Tx host
     destinationRollupId = A,
     l2ToL1Calls         = [{                      // the root call A→L1
@@ -317,7 +318,7 @@ entries = [{
     expectedL1ToL2Calls = [{                      // STATIC row, static-kind key
         expectedL1toL2Hash        = H( cch_read_static, h1 ),  // position key: fired inside the call
         l2ToL1Calls               = [],
-        revertedOrStaticRollingHash = 0x0,        // untagged accumulator of 0 sub-calls
+        rollingHash               = 0x0,          // untagged accumulator of 0 sub-calls
         success                   = true,
         returnData                = "dsl.ret#1",  // the pre-computed L2_A read result
     }],
@@ -381,7 +382,7 @@ sub-read of A resolves as a STATIC row in the host's reentrant table.
 
 ```
 entries = [{
-    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, etherDelta: 0 }],
+    rollupUpdates        = [{ rollupId: A, currentRoot: G_A, newRoot: S1_A, newEtherBalance: E_A }],
     proxyEntryHash      = 0x0,                    // L2Tx host
     destinationRollupId = A,
     l2ToL1Calls         = [{                      // the outer read, run live on L1
@@ -392,7 +393,7 @@ entries = [{
     expectedL1ToL2Calls = [{                      // STATIC row: the sub-read of A
         expectedL1toL2Hash        = H( cch_sub_static, h1 ),  // fired right after CALL_BEGIN
         l2ToL1Calls               = [],
-        revertedOrStaticRollingHash = 0x0,
+        rollingHash               = 0x0,          // untagged accumulator of 0 sub-calls
         success                   = true,
         returnData                = "dsl.ret#1",  // A's cached sub-read result
     }],
@@ -422,8 +423,8 @@ the read that lands on it.
 ```
 entries = [{
     rollupUpdates = [
-        { rollupId: A, currentRoot: G_A, newRoot: S1_A, etherDelta: 0 },
-        { rollupId: B, currentRoot: G_B, newRoot: S1_B, etherDelta: 0 },  // B advances too!
+        { rollupId: A, currentRoot: G_A, newRoot: S1_A, newEtherBalance: E_A },
+        { rollupId: B, currentRoot: G_B, newRoot: S1_B, newEtherBalance: E_B },  // B advances too!
     ],
     proxyEntryHash      = 0x0,                    // L2Tx host
     destinationRollupId = A,
@@ -435,7 +436,7 @@ entries = [{
     expectedL1ToL2Calls = [{                      // REVERTED row
         expectedL1toL2Hash        = H( cch_toB, h1 ),  // position key: fired inside the root call
         l2ToL1Calls               = [],           // the failing frame's own sub-calls
-        revertedOrStaticRollingHash = f1,         // the expected frame hash (see branch below)
+        rollingHash               = f1,           // checkpoint: the expected frame hash (see branch below)
         success                   = false,
         returnData                = "dsl.fail#1", // the revert payload L1 catches
     }],
@@ -443,7 +444,7 @@ entries = [{
         h0 = H( H( H(0, A, G_A), B, G_B ), 0x0 )  // seed: BOTH pins, then proxyEntryHash
         h1 = H( h0, 1, cch_root )                 // 1 = CALL_BEGIN — the A→L1 root call
         ├─ f1 = H( h1, 3, cch_toB )               // 3 = NESTED_BEGIN — the frame that REVERTS:
-        │       f1 is checked == revertedOrStaticRollingHash, then the revert DISCARDS the branch
+        │       f1 is checked == the row's rollingHash, then the revert DISCARDS the branch
         h2 = H( h1, 2, true, "dsl.ret#0" )        // 2 = CALL_END — chains from h1, not f1
     success             = true,
     returnData          = "",
@@ -453,7 +454,7 @@ immediateEntryCount = 1
 ```
 
 The `success = false` row runs as a mini-entry: fold `NESTED_BEGIN`, run the
-(empty) sub-array, check the live hash against `revertedOrStaticRollingHash`,
+(empty) sub-array, check the live hash against the row's `rollingHash`,
 then revert with `returnData`. The revert rolls the host's hash and cursor
 back to the fire point, so the final `rollingHash` looks as if the frame never
 happened — the row itself is the only proof it did. Note B still appears in
@@ -469,8 +470,8 @@ including the nested B hop — to roll back after executing.)
 ```
 entries = [{
     rollupUpdates = [
-        { rollupId: A, currentRoot: G_A, newRoot: S1_A, etherDelta: 0 },
-        { rollupId: B, currentRoot: G_B, newRoot: S1_B, etherDelta: 0 },
+        { rollupId: A, currentRoot: G_A, newRoot: S1_A, newEtherBalance: E_A },
+        { rollupId: B, currentRoot: G_B, newRoot: S1_B, newEtherBalance: E_B },
     ],
     proxyEntryHash      = 0x0,                    // L2Tx host
     destinationRollupId = A,
@@ -494,7 +495,7 @@ entries = [{
     expectedL1ToL2Calls = [{                      // the nested L1→L2_B hop inside call 2
         expectedL1toL2Hash        = H( cch_toB, h3 ),  // position key: fired inside call 2's span
         l2ToL1Calls               = [],
-        revertedOrStaticRollingHash = 0x0,
+        rollingHash               = h4,           // checkpoint: after NESTED_BEGIN + sub-calls
         success                   = true,
         returnData                = "dsl.ret#2",
     }],
@@ -530,8 +531,8 @@ leaving committed state.
 ```
 entries = [{
     rollupUpdates = [
-        { rollupId: A, currentRoot: G_A, newRoot: S1_A, etherDelta: 0 },
-        { rollupId: B, currentRoot: G_B, newRoot: S1_B, etherDelta: 0 },
+        { rollupId: A, currentRoot: G_A, newRoot: S1_A, newEtherBalance: E_A },
+        { rollupId: B, currentRoot: G_B, newRoot: S1_B, newEtherBalance: E_B },
     ],
     proxyEntryHash      = cch(false, driver_L1, 0, target_A, A, 0, rootData),  // origin entry
     destinationRollupId = A,
@@ -547,7 +548,7 @@ entries = [{
             sourceAddress: target_B, sourceRollupId: B,
             targetAddress: target_L1, value: 0, data: cbBData,
         }],
-        revertedOrStaticRollingHash = 0x0,
+        rollingHash               = h4,           // checkpoint: after NESTED_BEGIN + the B→L1 sub-call
         success                   = true,
         returnData                = "dsl.ret#2",  // L2_B's pre-computed return
     }],
@@ -581,8 +582,8 @@ the span back. The minimal `revertNextNCalls` shape: span = 1.)
 ```
 entries = [{
     rollupUpdates = [
-        { rollupId: A, currentRoot: G_A, newRoot: S1_A, etherDelta: 0 },
-        { rollupId: B, currentRoot: G_B, newRoot: S1_B, etherDelta: 0 },
+        { rollupId: A, currentRoot: G_A, newRoot: S1_A, newEtherBalance: E_A },
+        { rollupId: B, currentRoot: G_B, newRoot: S1_B, newEtherBalance: E_B },
     ],
     proxyEntryHash      = 0x0,                    // L2Tx host
     destinationRollupId = A,
@@ -594,7 +595,7 @@ entries = [{
     expectedL1ToL2Calls = [{                      // SUCCESS row: the L1→L2_B hop inside the span
         expectedL1toL2Hash        = H( cch_toB, h1 ),  // position key: fired right after CALL_BEGIN
         l2ToL1Calls               = [],
-        revertedOrStaticRollingHash = 0x0,
+        rollingHash               = h2,           // checkpoint: after NESTED_BEGIN + sub-calls
         success                   = true,         // the hop SUCCEEDS — the span revert is separate
         returnData                = "dsl.ret#1",
     }],

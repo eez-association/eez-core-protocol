@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {e2eRollupId} from "../../../shared/E2EHelpers.sol";
+import {e2eRollupId, closingEtherBalance} from "../../../shared/E2EHelpers.sol";
 
 import {Script, console} from "forge-std/Script.sol";
 import {EEZ} from "../../../../../../src/EEZ.sol";
@@ -156,7 +156,7 @@ abstract contract RevertFromOtherChainNestedActions {
         RollupUpdate[] memory updates = new RollupUpdate[](1);
         updates[0] = RollupUpdate({
             rollupId: e2eRollupId(),
-            etherDelta: 0,
+            newEtherBalance: closingEtherBalance(e2eRollupId(), 0),
             currentRoot: keccak256("l2-initial-state"),
             newRoot: keccak256("l2-state-after-revert-and-retry")
         });
@@ -188,7 +188,7 @@ abstract contract RevertFromOtherChainNestedActions {
         nested[0] = ExpectedL1ToL2Call({
             expectedL1toL2Hash: expectedL1toL2Hash(inner, rhFire),
             l2ToL1Calls: noCalls(),
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: RollingHashBuilder.appendNestedBegin(rhFire, inner),
             success: true,
             returnData: abi.encode(uint256(1))
         });

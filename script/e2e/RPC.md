@@ -24,9 +24,8 @@ On 2026-10-15, this harness observed version-1 fee options change from
 accepts either hash spelling and preserves the raw quote fields in its evidence.
 Both spellings remain supported; neither is assumed to be the final API field name.
 
-On 2026-10-16, the composer rejected an unquoted L1 trigger with
-`l1_tip_underfunded` and returned a valid version-1 quote on L1. The staged runner
-now quotes both L1 and L2 triggers, retaining the same intent and fee checks.
+The composer rejects an unquoted L1 trigger with `l1_tip_underfunded`, so the staged
+runner quotes both L1 and L2 triggers, with the same intent and fee checks.
 Standalone and load-test cross-chain triggers use the same policy. Older
 deployments may return `unsupported_direction`; without a supported quote RPC,
 cross-chain submission stops.

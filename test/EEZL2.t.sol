@@ -58,6 +58,11 @@ contract EEZL2Test is BaseL2 {
         assertEq(manager.ROLLUP_ID(), TEST_ROLLUP_ID);
     }
 
+    function test_Constructor_RejectsMainnetId() public {
+        vm.expectRevert(EEZL2.InvalidRollupId.selector);
+        new EEZL2(0, SYSTEM_ADDRESS, false, SYSTEM_ADDRESS);
+    }
+
     function test_Constructor_SetsSystemAddress() public view {
         assertEq(manager.SYSTEM_ADDRESS(), SYSTEM_ADDRESS);
     }
@@ -129,9 +134,9 @@ contract EEZL2Test is BaseL2 {
             (bool success,) = proxy.call{gas: CALL_GAS}(callData);
             assertTrue(success);
         }
-        vm.expectRevert(EEZL2.EntryNotFound.selector);
-        (bool s,) = proxy.call{gas: CALL_GAS}(callData);
-        s;
+        (bool ok, bytes memory reason) = proxy.call{gas: CALL_GAS}(callData);
+        assertFalse(ok);
+        assertEq(reason, abi.encodeWithSelector(EEZL2.EntryNotFound.selector, crossChainCallHash, callGas));
     }
 
     // ── createCrossChainProxy ──
@@ -173,11 +178,7 @@ contract EEZL2Test is BaseL2 {
         assertTrue(isProxy);
         assertEq(origAddr, address(target));
         assertEq(uint256(origRollup), REMOTE_ROLLUP_ID);
-        uint256 codeSize;
-        assembly {
-            codeSize := extcodesize(proxy)
-        }
-        assertTrue(codeSize > 0);
+        assertGt(proxy.code.length, 0);
     }
 
     function test_CreateCrossChainProxy_EmitsEvent() public {
@@ -217,9 +218,9 @@ contract EEZL2Test is BaseL2 {
     function test_ExecuteCrossChainCall_RevertsExecutionNotInCurrentBlock() public {
         address proxy = manager.createCrossChainProxy(address(target), REMOTE_ROLLUP_ID);
         bytes memory callData = abi.encodeCall(L2TestTarget.setValue, (42));
-        vm.expectRevert(EEZL2.ExecutionNotInCurrentBlock.selector);
-        (bool s,) = proxy.call(callData);
-        s;
+        (bool ok, bytes memory reason) = proxy.call(callData);
+        assertFalse(ok);
+        assertEq(reason, abi.encodeWithSelector(EEZL2.ExecutionNotInCurrentBlock.selector));
     }
 
     function test_ExecuteCrossChainCall_RevertsExecutionNotFound() public {
@@ -228,9 +229,11 @@ contract EEZL2Test is BaseL2 {
         _loadEntries(new ExecutionEntry[](0), new StaticExecutionEntryL2[](0));
 
         bytes memory callData = abi.encodeCall(L2TestTarget.setValue, (42));
-        vm.expectRevert(EEZL2.EntryNotFound.selector);
-        (bool s,) = proxy.call(callData);
-        s;
+        // BaseL2 deploys the manager with gas-independent outgoing keys.
+        bytes32 key = _outgoingCallHash(address(this), address(target), REMOTE_ROLLUP_ID, 0, 0, callData);
+        (bool ok, bytes memory reason) = proxy.call(callData);
+        assertFalse(ok);
+        assertEq(reason, abi.encodeWithSelector(EEZL2.EntryNotFound.selector, key, uint64(0)));
     }
 
     // ──────────────────────────────────────────────
@@ -274,6 +277,13 @@ contract EEZL2Test is BaseL2 {
         assertFalse(ok);
         assertEq(ret, payload);
         assertEq(manager.entryIndex(), idxBefore);
+
+        entries[0].rollingHash = keccak256("wrong trace");
+        _loadEntries(entries, new StaticExecutionEntryL2[](0));
+        (ok, ret) = proxy.call{gas: CALL_GAS}(cd);
+        assertFalse(ok);
+        assertEq(ret, abi.encodeWithSelector(EEZBase.RollingHashMismatch.selector));
+        assertEq(manager.entryIndex(), idxBefore);
     }
 
     /// @notice REVERTED reentrant (outgoing) call (L2): a reentrant call fired during an entry resolves
@@ -301,7 +311,7 @@ contract EEZL2Test is BaseL2 {
 
         // Rolling-hash trace: the inner reentrant fires after the outer call's CALL_BEGIN, so the live
         // `_rollingHash` at that instant (`rhAtFire`) keys the outgoing entry. The reverted reentrant
-        // resolution folds NESTED_BEGIN(innerHash) and then reverts — `revertedOrStaticRollingHash` is the
+        // resolution folds NESTED_BEGIN(innerHash) and then reverts — `rollingHash` is the
         // hash right after that fold. The catch rolls the fold + cursor back, so the outer call closes with
         // CALL_END(true, "").
         bytes32 rhAtFire = _hCallBegin(_hEntryBeginL2(outerHash), _incomingCallHash(cc));
@@ -313,7 +323,7 @@ contract EEZL2Test is BaseL2 {
         outgoing[0] = ExpectedOutgoingCrossChainCall({
             expectedOutgoingHash: _expectedOutgoingHash(innerHash, rhAtFire),
             incomingCalls: new CrossChainCall[](0),
-            revertedOrStaticRollingHash: _hNestedBegin(rhAtFire, innerHash),
+            rollingHash: _hNestedBegin(rhAtFire, innerHash),
             success: false,
             returnData: bytes("inner reverts")
         });
@@ -327,12 +337,8 @@ contract EEZL2Test is BaseL2 {
         assertEq(scap.targetCounter(), 0, "inner call must not have executed");
     }
 
-    /// @notice Defensive check: a SUCCESS outgoing row carrying a non-zero
-    ///         `revertedOrStaticRollingHash` is rejected at resolution
-    ///         (`SuccessRowWithRevertedOrStaticHash`). The caller bubbles the revert, so the outer call
-    ///         closes CALL_END(false, <selector>) — folding the exact revert data into the entry's
-    ///         rolling hash pins which error fired (any other failure diverges the hash).
-    function test_NestedSuccessLookup_RevertedOrStaticHashNonZero_Reverts() public {
+    /// @notice A stale nested row returns empty bytes. The typed caller reverts decoding the result.
+    function test_NestedSuccessLookup_WrongCheckpointCannotReturnSavedResult() public {
         address counterL1 = address(0xC0117E1);
         address counterProxy = manager.createCrossChainProxy(counterL1, MAINNET);
         CounterAndProxy cap = new CounterAndProxy(Counter(counterProxy));
@@ -349,8 +355,7 @@ contract EEZL2Test is BaseL2 {
         CrossChainCall memory cc = _cc(address(cap), 0, outerCd, address(this), REMOTE_ROLLUP_ID);
 
         bytes32 rhAtFire = _hCallBegin(_hEntryBeginL2(outerHash), _incomingCallHash(cc));
-        bytes memory errData = abi.encodeWithSelector(EEZBase.SuccessRowWithRevertedOrStaticHash.selector);
-        bytes32 outerRolling = _hCallEnd(rhAtFire, false, errData);
+        bytes32 outerRolling = _hCallEnd(rhAtFire, false, "");
 
         ExecutionEntry memory entry = _buildSimpleEntry(outerHash, cc, "", outerRolling);
 
@@ -358,7 +363,7 @@ contract EEZL2Test is BaseL2 {
         outgoing[0] = ExpectedOutgoingCrossChainCall({
             expectedOutgoingHash: _expectedOutgoingHash(innerHash, rhAtFire),
             incomingCalls: new CrossChainCall[](0),
-            revertedOrStaticRollingHash: keccak256("junk"), // non-zero on a SUCCESS row — rejected
+            rollingHash: keccak256("wrong checkpoint"),
             success: true,
             returnData: ""
         });
@@ -366,7 +371,7 @@ contract EEZL2Test is BaseL2 {
         _loadSingle(entry);
 
         (bool ok,) = outerProxy.call{gas: OUTER_CALL_GAS}(outerCd);
-        assertTrue(ok, "entry commits only if the exact selector was folded");
+        assertTrue(ok, "outer entry verified the caller revert");
         assertEq(cap.counter(), 0, "outer call must have reverted");
         assertEq(cap.targetCounter(), 0, "inner call must not have executed");
     }
@@ -446,9 +451,9 @@ contract EEZL2Test is BaseL2 {
         (bool s2, bytes memory r2) = proxy.call{gas: CALL_GAS}(callData);
         assertTrue(s2);
         assertEq(abi.decode(r2, (uint256)), 222);
-        vm.expectRevert(EEZL2.EntryNotFound.selector);
-        (bool s3,) = proxy.call{gas: CALL_GAS}(callData);
-        s3;
+        (bool ok, bytes memory reason) = proxy.call{gas: CALL_GAS}(callData);
+        assertFalse(ok);
+        assertEq(reason, abi.encodeWithSelector(EEZL2.EntryNotFound.selector, crossChainCallHash, callGas));
     }
 
     // ── CrossChainProxy direct tests ──
@@ -476,9 +481,9 @@ contract EEZL2Test is BaseL2 {
         ExecutionEntry memory entry = _buildSimpleEntry(crossChainCallHash, cc, "", bytes32(uint256(0xDEAD)));
         _loadSingle(entry);
 
-        vm.expectRevert(EEZBase.RollingHashMismatch.selector);
-        (bool s,) = proxy.call{gas: CALL_GAS}(callData);
-        s;
+        (bool ok, bytes memory reason) = proxy.call{gas: CALL_GAS}(callData);
+        assertFalse(ok);
+        assertEq(reason, abi.encodeWithSelector(EEZBase.RollingHashMismatch.selector));
     }
 
     // ── Unaccounted incoming calls ──
@@ -511,9 +516,9 @@ contract EEZL2Test is BaseL2 {
 
         _loadSingle(entry);
 
-        vm.expectRevert(EEZBase.RollingHashMismatch.selector);
-        (bool s,) = proxy.call{gas: CALL_GAS}(callData);
-        s;
+        (bool ok, bytes memory reason) = proxy.call{gas: CALL_GAS}(callData);
+        assertFalse(ok);
+        assertEq(reason, abi.encodeWithSelector(EEZBase.RollingHashMismatch.selector));
     }
 
     // ── Multiple calls in entry ──
@@ -546,6 +551,8 @@ contract EEZL2Test is BaseL2 {
 
         _loadSingle(entry);
 
+        vm.expectEmit(true, true, false, true, address(manager));
+        emit EEZL2.CallResult(0, 1, true, "");
         (bool success,) = proxy.call{gas: CALL_GAS}(callData);
         assertTrue(success);
         assertEq(target.value(), 20);
@@ -554,6 +561,10 @@ contract EEZL2Test is BaseL2 {
     // ── executeInContextAndRevert: NotSelf ──
 
     function test_ExecuteInContext_NotSelf() public {
+        vm.prank(address(uint160(address(manager)) - 1));
+        vm.expectRevert(EEZBase.NotSelf.selector);
+        manager.executeInContextAndRevert(new CrossChainCall[](0));
+        vm.prank(address(uint160(address(manager)) + 1));
         vm.expectRevert(EEZBase.NotSelf.selector);
         manager.executeInContextAndRevert(new CrossChainCall[](0));
     }
@@ -584,11 +595,19 @@ contract EEZL2Test is BaseL2 {
         bytes memory revertData = abi.encodeWithSignature("Error(string)", "always reverts");
         // The forced-revert span runs the call inside `executeInContextAndRevert`; its committed rolling
         // hash (CALL_BEGIN(cch) / CALL_END(false, revertData)) escapes via `ContextResult`.
-        bytes32 hash = _rhSingle(crossChainCallHash, calls[0], false, revertData);
+        CrossChainCall[] memory sequence = new CrossChainCall[](3);
+        sequence[0] = _cc(address(target), 0, callData, address(this), REMOTE_ROLLUP_ID);
+        sequence[1] = calls[0];
+        sequence[1].revertNextNCalls = 2;
+        sequence[2] =
+            _cc(address(target), 0, abi.encodeCall(L2TestTarget.setValue, (99)), address(this), REMOTE_ROLLUP_ID);
+        bytes32 hash = _rhSingle(crossChainCallHash, sequence[0], true, "");
+        hash = _hCallEnd(_hCallBegin(hash, _incomingCallHash(sequence[1])), false, revertData);
+        hash = _hCallEnd(_hCallBegin(hash, _incomingCallHash(sequence[2])), true, "");
 
         ExecutionEntry memory entry;
         entry.proxyEntryHash = crossChainCallHash;
-        entry.incomingCalls = calls;
+        entry.incomingCalls = sequence;
         entry.expectedOutgoingCalls = new ExpectedOutgoingCrossChainCall[](0);
         entry.rollingHash = hash;
         entry.success = true;
@@ -596,8 +615,11 @@ contract EEZL2Test is BaseL2 {
 
         _loadSingle(entry);
 
+        vm.expectEmit(true, false, false, true, address(manager));
+        emit EEZL2.CallsReverted(0, 1, 2);
         (bool success,) = proxy.call{gas: CALL_GAS}(callData);
         assertTrue(success);
+        assertEq(target.value(), 42);
     }
 
     // ══════════════════════════════════════════════
@@ -706,6 +728,8 @@ contract EEZL2Test is BaseL2 {
         for (uint256 i = 0; i < logs.length; i++) {
             if (logs[i].topics[0] == sel) {
                 assertEq(logs[i].topics[1], crossChainCallHash);
+                assertEq(logs[i].emitter, address(manager));
+                assertEq(uint256(logs[i].topics[2]), consumedCount);
                 consumedCount++;
             }
         }

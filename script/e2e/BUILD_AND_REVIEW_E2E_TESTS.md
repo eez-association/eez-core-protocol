@@ -406,11 +406,11 @@ Every scenario must satisfy all of these; they are what the suite is audited aga
    an L2 keys with `crossChainCallHashL2Out` (equal to the plain hash only under
    `useGasLeft = false`, which all fixtures and current deployments use); for a COMMITTING frame
    fold `NESTED_BEGIN`, the frame's own sub-calls, and `NESTED_END` in runtime order.
-   A frame that reverts leaves NO tags in the committed hash (the try/catch unwinds
-   its folds and cursor bumps); its `revertedOrStaticRollingHash` is
-   `appendNestedBegin(rhFire, innerHash)` + the frame's own sub-call folds and **no
-   `appendNestedEnd`** — the manager checks it right after the sub-calls and folds
-   `NESTED_END` only on the success path (`EEZ._resolveNestedReentrant`). A naturally
+   Every mutable nested row (success AND revert) sets `rollingHash` to the checkpoint
+   `appendNestedBegin(rhFire, innerHash)` + the frame's own sub-call folds, with **no
+   `appendNestedEnd`** — `_attemptNestedCall` checks it right after the sub-calls; the
+   manager then folds `NESTED_END` only on the success path. A frame that reverts leaves
+   NO tags in the committed hash (the try/catch unwinds its folds and cursor bumps). A naturally
    reverting plain sub-call is `appendCallEnd(rh, false, revertData)` with
    `revertNextNCalls = 0`. Repeated calls may share a plain call hash; their nested
    keys still differ because `rhFire` advances. The two chains' rolling hashes

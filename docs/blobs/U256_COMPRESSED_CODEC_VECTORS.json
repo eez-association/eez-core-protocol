@@ -1,5 +1,5 @@
 {
- "_description": "Test vectors for the compressed uint256 codec (docs/U256_COMPRESSED_CODEC.md). Generated with the normative Python reference implementation from that document. 'encode' vectors are canonical: encode(value) == hex and decode(hex) == (value, len). 'per_format_code' covers every assigned format byte 0..252 once. 'decode_only' inputs decode to 'value' but a canonical encoder never emits them. 'invalid' inputs must be rejected. Values are decimal strings; encodings are lowercase hex.",
+ "_description": "Test vectors for the compressed uint256 codec (docs/blobs/U256_COMPRESSED_CODEC.md). Generated with the normative Python reference implementation from that document. 'encode' vectors are canonical: encode(value) == hex and decode(hex) == (value, len). 'per_format_code' covers every assigned format byte 0..252 once. 'decode_only' inputs decode to 'value' but a canonical encoder never emits them. 'invalid' inputs must be rejected. Values are decimal strings; encodings are lowercase hex.",
  "format_byte_ranges": {
   "literal": "0..32",
   "base10": "33..186",
@@ -35,7 +35,7 @@
    "value": "100",
    "hex": "210a",
    "bytes": 2,
-   "note": "100 = 1*10^2"
+   "note": "100 = 10*10^1 (code 0x21, mantissa 0x0a)"
   },
   {
    "value": "127",
@@ -137,7 +137,7 @@
    "value": "100000000000000000000000000000",
    "hex": "0d000000a0ca17726dae0f1e4301",
    "bytes": 14,
-   "note": "above the 10^28 ceiling -> literal fallback"
+   "note": "10^29 has no supported mantissa/exponent combination and uses a literal"
   },
   {
    "value": "500000000000000000000000000",
@@ -155,7 +155,7 @@
    "value": "309485009821345068724781056",
    "hex": "c501",
    "bytes": 2,
-   "note": "1*256^11 (last base-256 code)"
+   "note": "1*256^11 (last exponent for a one-byte mantissa; the final base-256 code is 0xfc)"
   },
   {
    "value": "340282366920938463463374607431768211456",

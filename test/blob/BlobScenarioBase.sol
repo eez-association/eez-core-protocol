@@ -262,7 +262,7 @@ abstract contract BlobScenarioBase is Test {
         uint64[] memory rids = gen.rollupIds();
         for (uint256 i = 0; i < rids.length; i++) {
             require(rids[i] <= l2ChainCount, "scenario uses an unregistered chain");
-            _fundRollupBalance(rids[i], 10_000 ether);
+            _fundRollupBalance(rids[i], gen.GENESIS_ETHER_BALANCE());
         }
 
         _programActors(store);
@@ -295,10 +295,17 @@ abstract contract BlobScenarioBase is Test {
         }
     }
 
+    /// @notice A running program on the path to a node: `actor` is at `position`
+    ///         while the node runs.
+    struct ActorPosition {
+        address actor;
+        bytes32 position;
+    }
+
     /// @notice Derives every actor's behavior from the call tree: per transaction, a
     ///         `drive()` program for the origin driver (the shared root fromAddress),
     ///         then one program per mutable node keyed by its calldata, and static
-    ///         results for static nodes.
+    ///         results for static nodes keyed by the target actor's position.
     function _programActors(ScenarioStore store) internal {
         for (uint256 t = 0; t < store.txCount(); t++) {
             TxSpec memory txSpec = store.getTx(t);
@@ -310,45 +317,75 @@ abstract contract BlobScenarioBase is Test {
                 require(store.getNode(txSpec.rootCalls[k]).fromAddress == driver, "roots must share one driver");
             }
 
-            ScriptedActor(payable(driver))
-                .addProgram(
-                    abi.encodeCall(ScriptedActor.drive, ()),
-                    _buildSteps(store, txSpec.rootCalls, txSpec.originChain, 0),
-                    false,
-                    ""
-                );
+            (ScriptedActor.Step[] memory steps, uint256[] memory stepOf) =
+                _buildSteps(store, txSpec.rootCalls, txSpec.originChain, 0);
+            uint256 id =
+                ScriptedActor(payable(driver)).addProgram(abi.encodeCall(ScriptedActor.drive, ()), steps, false, "");
             for (uint256 k = 0; k < txSpec.rootCalls.length; k++) {
-                _programSubtree(store, txSpec.rootCalls[k], 0);
+                _programSubtree(store, txSpec.rootCalls[k], 0, _enter(new ActorPosition[](0), driver, id, stepOf[k]));
             }
         }
     }
 
-    function _programSubtree(ScenarioStore store, uint256 nodeId, uint256 depth) internal {
+    /// @param path The programs running when this node fires, outermost first.
+    function _programSubtree(ScenarioStore store, uint256 nodeId, uint256 depth, ActorPosition[] memory path) internal {
         CallNode memory n = store.getNode(nodeId);
         require(_actorChainPlus1[n.toAddress] == n.toChain + 1, "call target must be an actor on its chain");
+        ScriptedActor target = ScriptedActor(payable(n.toAddress));
         if (n.isStatic) {
+            bytes32 position = _positionOf(path, n.toAddress);
             if (n.children.length == 0) {
-                ScriptedActor(payable(n.toAddress)).setStaticResult(n.data, n.success, n.returnData);
+                target.setStaticResult(position, n.data, n.success, n.returnData);
             } else {
                 // A read with sub-reads: when it runs live (STATICCALLed on an
                 // executing chain) the actor performs each sub-read for real.
-                ScriptedActor(payable(n.toAddress))
-                    .setStaticProgram(n.data, _buildStaticSteps(store, n.children, n.toChain), n.success, n.returnData);
+                target.setStaticProgram(
+                    position, n.data, _buildStaticSteps(store, n.children, n.toChain), n.success, n.returnData
+                );
                 for (uint256 i = 0; i < n.children.length; i++) {
-                    _programSubtree(store, n.children[i], depth + 1);
+                    _programSubtree(store, n.children[i], depth + 1, path);
                 }
             }
             return;
         }
-        ScriptedActor(payable(n.toAddress))
-            .addProgram(n.data, _buildSteps(store, n.children, n.toChain, depth + 1), !n.success, n.returnData);
+        (ScriptedActor.Step[] memory steps, uint256[] memory stepOf) =
+            _buildSteps(store, n.children, n.toChain, depth + 1);
+        uint256 id = target.addProgram(n.data, steps, !n.success, n.returnData);
         for (uint256 i = 0; i < n.children.length; i++) {
-            _programSubtree(store, n.children[i], depth + 1);
+            _programSubtree(store, n.children[i], depth + 1, _enter(path, n.toAddress, id, stepOf[i]));
         }
+    }
+
+    /// @dev `path` extended with `actor` running step `stepIndex` of program `programId`.
+    function _enter(
+        ActorPosition[] memory path,
+        address actor,
+        uint256 programId,
+        uint256 stepIndex
+    )
+        internal
+        pure
+        returns (ActorPosition[] memory extended)
+    {
+        extended = new ActorPosition[](path.length + 1);
+        for (uint256 i; i < path.length; i++) {
+            extended[i] = path[i];
+        }
+        extended[path.length] = ActorPosition(actor, ScriptedActor(payable(actor)).positionKey(programId, stepIndex));
+    }
+
+    /// @dev The position of `actor`'s innermost running program on `path`; zero when it is idle.
+    function _positionOf(ActorPosition[] memory path, address actor) internal pure returns (bytes32) {
+        for (uint256 i = path.length; i > 0; i--) {
+            if (path[i - 1].actor == actor) return path[i - 1].position;
+        }
+        return bytes32(0);
     }
 
     /// @notice Translates a sibling run into actor steps: one proxy call per child,
     ///         Snapshot regions as reverting sub-context wrappers.
+    /// @return steps The actor steps.
+    /// @return stepOf The step index of each sibling's call.
     function _buildSteps(
         ScenarioStore store,
         uint256[] memory siblings,
@@ -357,8 +394,9 @@ abstract contract BlobScenarioBase is Test {
     )
         internal
         view
-        returns (ScriptedActor.Step[] memory steps)
+        returns (ScriptedActor.Step[] memory steps, uint256[] memory stepOf)
     {
+        stepOf = new uint256[](siblings.length);
         RevertRegion[] memory regions = store.getRegions();
         uint256 headers;
         for (uint256 i; i < siblings.length; i++) {
@@ -381,6 +419,7 @@ abstract contract BlobScenarioBase is Test {
                     steps[w++].kind = STEP_SUBCONTEXT_REVERT;
                 }
             }
+            stepOf[i] = w;
             steps[w++] = _callStep(child, execChain, depth);
             while (regionDepth > 0 && ends[regionDepth - 1] == siblings[i]) {
                 uint256 start = starts[--regionDepth];
@@ -492,7 +531,7 @@ abstract contract BlobScenarioBase is Test {
         psIdx[0] = 0;
         RollupIdWithProofSystems[] memory rps = new RollupIdWithProofSystems[](nR);
         for (uint256 i = 0; i < nR; i++) {
-            rps[i] = RollupIdWithProofSystems({rollupId: rids[i], proofSystemIndexes: psIdx});
+            rps[i] = RollupIdWithProofSystems({rollupId: rids[i], proofSystemIndexes: psIdx, builderData: bytes32(0)});
         }
 
         rollups.postAndVerifyBatch(
@@ -507,7 +546,6 @@ abstract contract BlobScenarioBase is Test {
                 blobIndices: new uint256[](0),
                 callData: "",
                 proofs: proofs,
-                blockNumber: 0,
                 bindMsgSenderInPublicInput: false
             })
         );

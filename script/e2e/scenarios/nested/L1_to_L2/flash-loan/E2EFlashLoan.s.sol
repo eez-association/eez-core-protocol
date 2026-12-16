@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {E2ERollupConfig} from "../../../shared/E2EHelpers.sol";
+import {E2ERollupConfig, closingEtherBalance} from "../../../shared/E2EHelpers.sol";
 
 import {Script, console} from "forge-std/Script.sol";
 import {EEZ} from "../../../../../../src/EEZ.sol";
@@ -171,7 +171,10 @@ abstract contract FlashLoanActions is E2ERollupConfig {
         // Entry 0: forward bridge leg — no L1-side calls, seed-only rolling hash.
         RollupUpdate[] memory fwdDeltas = new RollupUpdate[](1);
         fwdDeltas[0] = RollupUpdate({
-            rollupId: _e2eRollupId(), currentRoot: keccak256("l2-initial-state"), newRoot: rootAfterFwd, etherDelta: 0
+            rollupId: _e2eRollupId(),
+            currentRoot: keccak256("l2-initial-state"),
+            newRoot: rootAfterFwd,
+            newEtherBalance: closingEtherBalance(_e2eRollupId(), 0)
         });
 
         // Entry 1: claim leg — one top-level l2ToL1Call: the return bridge leg runs on L1.
@@ -180,7 +183,7 @@ abstract contract FlashLoanActions is E2ERollupConfig {
             rollupId: _e2eRollupId(),
             currentRoot: rootAfterFwd,
             newRoot: keccak256("l2-state-after-flash-loan-claim"),
-            etherDelta: 0
+            newEtherBalance: closingEtherBalance(_e2eRollupId(), 0)
         });
 
         L2ToL1Call[] memory claimCalls = new L2ToL1Call[](1);
@@ -274,7 +277,7 @@ abstract contract FlashLoanActions is E2ERollupConfig {
         outgoing[0] = ExpectedOutgoingCrossChainCall({
             expectedOutgoingHash: expectedL1toL2Hash(_retHashL2Out(a), rhAtFire),
             incomingCalls: noL2Calls(),
-            revertedOrStaticRollingHash: bytes32(0),
+            rollingHash: RollingHashBuilder.appendNestedBegin(rhAtFire, _retHashL2Out(a)),
             success: true,
             returnData: "" // the L1-side receiveTokens returns void
         });

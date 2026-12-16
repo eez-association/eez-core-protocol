@@ -73,7 +73,7 @@ abstract contract CatchRemoteAndNestedRevertsAfterSuccessfulCallbacksL2Actions i
         t.l2[1].expectedOutgoingCalls[0] = ExpectedOutgoingCrossChainCall(
             expectedL1toL2Hash(_l2ToL1CallHash(a1, a2, _bump(2), false), fire),
             new CrossChainCall[](0),
-            0,
+            RH.appendNestedBegin(fire, _l2ToL1CallHash(a1, a2, _bump(2), false)),
             true,
             _result(2)
         );

@@ -12,7 +12,6 @@ import {
 } from "@openzeppelin/contracts/proxy/transparent/TransparentUpgradeableProxy.sol";
 import {DeploymentBase} from "../../deployment/Deploy.s.sol";
 import {UpgradeEEZ} from "../../deployment/Upgrade.s.sol";
-import {CrossChainProxy} from "../../src/base/CrossChainProxy.sol";
 import {EEZ} from "../../src/EEZ.sol";
 import {Rollup} from "../../src/rollupContract/Rollup.sol";
 import {ECDSAProofSystem} from "../../src/proofSystems/ECDSAProofSystem.sol";
@@ -73,6 +72,7 @@ contract DeploymentHarness is DeploymentBase {
 contract DeploymentTest is Test {
     bytes32 constant ADMIN_SLOT = bytes32(uint256(keccak256("eip1967.proxy.admin")) - 1);
     bytes32 constant IMPLEMENTATION_SLOT = bytes32(uint256(keccak256("eip1967.proxy.implementation")) - 1);
+    bytes32 constant RC3_PROXY_INIT_CODE_HASH = 0x26f77730044fbffb547593b1a676eb53cbbb9a57879c3f2cf090cee88a283a4a;
     bytes32 constant KEY = keccak256("verification key");
     address upgradeOwner = makeAddr("upgrade owner");
     address recovery = makeAddr("recovery");
@@ -96,7 +96,7 @@ contract DeploymentTest is Test {
 
     function testDeploymentConfigurationAndPermissions() public view {
         assertEq(eez.RECOVERY_ADDRESS(), recovery);
-        assertEq(eez.PROXY_INIT_CODE_HASH(), keccak256(type(CrossChainProxy).creationCode));
+        assertEq(eez.PROXY_INIT_CODE_HASH(), RC3_PROXY_INIT_CODE_HASH);
         assertEq(rollup.EEZContract(), address(eez));
         assertEq(rollup.owner(), address(this));
         assertEq(rollup.threshold(), 1);

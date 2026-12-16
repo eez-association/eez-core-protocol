@@ -13,6 +13,7 @@ import {TestHashes} from "../../test/TestHashes.sol";
 import {ScenarioStore, CallParams, RevertRegion} from "./ScenarioStore.sol";
 import {SidecarTx, SidecarStatic, SidecarStaticResult, SidecarChainOp} from "./BlobSidecar.sol";
 import {CallShapes} from "./CallShapes.sol";
+import {TableChecks} from "./TableChecks.sol";
 import {UNIT_KIND_ORIGIN_GROUP, UNIT_KIND_INBOUND, ROOT_KIND_STATIC, NO_NODE, NO_CHAIN} from "./BlobConstants.sol";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -127,7 +128,9 @@ contract TableStitcher is TestHashes {
     //  parent-DFS order), callGas rows in execution (DFS) order per key.
     // ──────────────────────────────────────────────
 
+    /// @dev Rejects tables with conflicting answers for identical inputs (see TableChecks).
     function loadL1(ExecutionEntry[] calldata entries, StaticExecutionEntry[] calldata statics) external {
+        TableChecks.checkL1(entries, statics);
         for (uint256 i = 0; i < entries.length; i++) {
             _l1Entries.push(entries[i]);
         }
@@ -137,6 +140,7 @@ contract TableStitcher is TestHashes {
     }
 
     /// @notice Units must be loaded in execution order.
+    /// @dev Checks nested and static rows on load. Mutable origin entries need the cursor from the sidecar walk.
     function loadUnit(
         uint64 chainId,
         uint8 kind,
@@ -145,6 +149,7 @@ contract TableStitcher is TestHashes {
     )
         external
     {
+        TableChecks.checkL2(entries, statics);
         uint256 idx = _unitChain.length;
         _unitChain.push(chainId);
         _unitKind.push(kind);
@@ -310,7 +315,8 @@ contract TableStitcher is TestHashes {
                         );
                     }
                     _ctx[origin].active = false;
-                    if (l2Entry.success) _unitLiveCursor[originUnit] = pos + 1;
+                    _unitLiveCursor[originUnit] =
+                        TableChecks.nextL2OriginCursor(_unitEntries[originUnit], _unitLiveCursor[originUnit], pos);
                 }
             }
             _endRegions(nodeId);
@@ -566,16 +572,10 @@ contract TableStitcher is TestHashes {
 
                 ctx.frameRows.pop();
                 ctx.frameCursors.pop();
-                if (rSuccess) {
-                    ctx.liveHash = _hNestedEnd(ctx.liveHash);
-                } else {
-                    if (ctx.liveHash != rSubHash) {
-                        revert RoundTripMismatch(
-                            "reverted frame sub-hash", chain, ctx.rowCursor - 1, rSubHash, ctx.liveHash
-                        );
-                    }
-                    ctx.liveHash = fireHash;
+                if (ctx.liveHash != rSubHash) {
+                    revert RoundTripMismatch("nested frame sub-hash", chain, ctx.rowCursor - 1, rSubHash, ctx.liveHash);
                 }
+                ctx.liveHash = rSuccess ? _hNestedEnd(ctx.liveHash) : fireHash;
             }
             _endRegions(nodeId);
         }
@@ -834,11 +834,11 @@ contract TableStitcher is TestHashes {
         Ctx storage ctx = _ctx[chain];
         if (ctx.hostIsL1) {
             ExpectedL1ToL2Call storage row = _l1Entries[ctx.hostEntry].expectedL1ToL2Calls[rowIdx];
-            return (row.success, row.returnData, row.revertedOrStaticRollingHash);
+            return (row.success, row.returnData, row.rollingHash);
         }
         ExpectedOutgoingCrossChainCall storage l2Row =
             _unitEntries[ctx.hostUnit][ctx.hostEntry].expectedOutgoingCalls[rowIdx];
-        return (l2Row.success, l2Row.returnData, l2Row.revertedOrStaticRollingHash);
+        return (l2Row.success, l2Row.returnData, l2Row.rollingHash);
     }
 
     /// @notice Peeks the next unconsumed item of `chain`'s current insertion array.

@@ -87,8 +87,8 @@ abstract contract VerifyHelpers is ComputeExpectedBase {
                     vm.toString(sd.rollupId),
                     " -> ",
                     _shortHash(sd.newRoot),
-                    "  ether=",
-                    vm.toString(sd.etherDelta)
+                    "  newEtherBalance=",
+                    vm.toString(sd.newEtherBalance)
                 )
             );
         }
@@ -796,14 +796,15 @@ abstract contract VerifyHelpers is ComputeExpectedBase {
     ///      ones, and the roots leak into every hash: the rolling-hash seed folds each
     ///      (rollupId, currentRoot) pair, and nested keys fold the live rolling hash.
     ///      Fold only root-independent content: identity, routing, outcome, every flat
-    ///      call, per-update (rollupId, etherDelta), and nested rows' own content.
+    ///      call, per-update rollupId, and nested rows' own content. `newEtherBalance` is excluded:
+    ///      it is absolute, so it depends on the live balance when the entry was built.
     ///      Per-call return data is NOT bound here (it lives only in the rolling hash);
     ///      the chain already verified the posted rollingHash against actual execution,
     ///      so a content match on a settled batch pins everything except the roots.
     function _contentMatchHash(ExecutionEntry memory e) internal pure returns (bytes32 h) {
         h = keccak256(abi.encode(e.proxyEntryHash, e.destinationRollupId, e.success, e.returnData));
         for (uint256 d = 0; d < e.rollupUpdates.length; d++) {
-            h = keccak256(abi.encode(h, e.rollupUpdates[d].rollupId, e.rollupUpdates[d].etherDelta));
+            h = keccak256(abi.encode(h, e.rollupUpdates[d].rollupId));
         }
         for (uint256 c = 0; c < e.l2ToL1Calls.length; c++) {
             h = keccak256(abi.encode(h, e.l2ToL1Calls[c]));
@@ -1109,9 +1110,10 @@ abstract contract VerifyHelpers is ComputeExpectedBase {
         if (!_comparePostedNested(a.expectedL1ToL2Calls, e.expectedL1ToL2Calls, i)) ok = false;
     }
 
-    /// @dev rollupId and etherDelta are deterministic and compared exactly; the
-    ///      roots themselves are only sanity-checked (posted update must not be a
-    ///      no-op) — their live settlement is covered by _checkLiveRoots.
+    /// @dev rollupId is deterministic and compared exactly. `newEtherBalance` is absolute and
+    ///      depends on the live balance when the entry was built, so it is not compared (L1
+    ///      enforces the aggregate on settlement). The roots themselves are only sanity-checked
+    ///      (posted update must not be a no-op) — their live settlement is covered by _checkLiveRoots.
     function _comparePostedUpdates(
         RollupUpdate[] memory a,
         RollupUpdate[] memory e,
@@ -1132,22 +1134,17 @@ abstract contract VerifyHelpers is ComputeExpectedBase {
         }
         uint256 m = a.length < e.length ? a.length : e.length;
         for (uint256 d = 0; d < m; d++) {
-            if (a[d].rollupId != e[d].rollupId || a[d].etherDelta != e[d].etherDelta) {
+            if (a[d].rollupId != e[d].rollupId) {
                 console.log(
                     string.concat(
                         "FAIL: entry ",
                         vm.toString(i),
                         " rollupUpdate ",
                         vm.toString(d),
-                        ": posted (rollup ",
+                        ": posted rollup ",
                         vm.toString(a[d].rollupId),
-                        ", ether ",
-                        vm.toString(a[d].etherDelta),
-                        ") expected (rollup ",
-                        vm.toString(e[d].rollupId),
-                        ", ether ",
-                        vm.toString(e[d].etherDelta),
-                        ")"
+                        ", expected rollup ",
+                        vm.toString(e[d].rollupId)
                     )
                 );
                 ok = false;
@@ -1324,7 +1321,7 @@ abstract contract VerifyHelpers is ComputeExpectedBase {
         return ha == hb;
     }
 
-    /// @dev Root-agnostic: skips expectedL1toL2Hash and revertedOrStaticRollingHash —
+    /// @dev Root-agnostic: skips the nested position key and callback checkpoint —
     ///      both fold the live rolling hash, whose seed folds the real (locally
     ///      unpredictable) roots. A wrong key cannot settle anyway: it diverges
     ///      the on-chain rolling hash (CALL_NOT_FOUND) and the entry reverts.

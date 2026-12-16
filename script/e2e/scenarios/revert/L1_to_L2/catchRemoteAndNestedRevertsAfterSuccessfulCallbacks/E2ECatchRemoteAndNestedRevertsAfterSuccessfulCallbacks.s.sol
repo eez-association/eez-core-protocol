@@ -100,7 +100,7 @@ abstract contract CatchRemoteAndNestedRevertsAfterSuccessfulCallbacksActions is 
         bytes32 fire = RH.appendCallBegin(rh, _l2ToL1CallHash(a1, a2, _fail(), false));
         t.l1[1].expectedL1ToL2Calls = new ExpectedL1ToL2Call[](1);
         t.l1[1].expectedL1ToL2Calls[0] = ExpectedL1ToL2Call(
-            expectedL1toL2Hash(_l1ToL2CallHash(a1, a2, _bump(2), false), fire), new L2ToL1Call[](0), 0, true, _result(2)
+            expectedL1toL2Hash(_l1ToL2CallHash(a1, a2, _bump(2), false), fire), new L2ToL1Call[](0), RH.appendNestedBegin(fire, _l1ToL2CallHash(a1, a2, _bump(2), false)), true, _result(2)
         );
         // The application's natural revert erases its nested folds, not its row.
         t.l1[1].rollingHash = RH.appendCallEnd(fire, false, _frameFailure(2));

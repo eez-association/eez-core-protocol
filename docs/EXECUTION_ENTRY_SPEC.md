@@ -23,7 +23,7 @@ struct ExecutionEntry {
 
 // L2 (src/interfaces/IEEZL2.sol) — leaner: single rollup, no state deltas, no per-rollup routing
 struct ExecutionEntry {
-    bytes32                          proxyEntryHash;        // hash of the inbound call (never bytes32(0) on L2)
+    bytes32                          proxyEntryHash;        // call identity matched on consumption; the loader also accepts zero
     CrossChainCall[]                 incomingCalls;         // the entry's TOP-LEVEL calls only
     ExpectedOutgoingCrossChainCall[] expectedOutgoingCalls; // unified reentrant (outgoing) table
     bytes32                          rollingHash;
@@ -54,7 +54,7 @@ Loaded into `_transientEntries` (the immediate-prefix remainder, consumed via th
 
 ## Action Hash
 
-A cross-chain call is identified by its `crossChainCallHash`, computed by the `public pure` helper `computeCrossChainCallHash` on either manager (defined in `EEZBase`). `callGas` is `0` at every keying site except L2 inbound binding (`incomingCalls[0].gas`) and calls LEAVING an L2 (`EEZL2.executeCrossChainCall` and `staticCrossChainCall`, top-level `proxyEntryHash` match and nested `expectedOutgoingHash` alike), where `USE_GAS_LEFT` selects the `gasleft()` sampled after proxy validation (else `0`). Gas-independent outgoing mode (`useGasLeft = false`) does not zero the inbound binding: always use `incomingCalls[0].gas` there. Formula, matching-site table, and off-chain helpers: `CORE_PROTOCOL_SPEC.md` §C.
+A cross-chain call is identified by its `crossChainCallHash`, computed by the `public pure` helper `computeCrossChainCallHash` on EEZ or EEZL2 (defined in `EEZBase`). `callGas` is `0` at every keying site except L2 inbound binding (`incomingCalls[0].gas`) and calls LEAVING an L2 (`EEZL2.executeCrossChainCall` and `staticCrossChainCall`, top-level `proxyEntryHash` match and nested `expectedOutgoingHash` alike), where `USE_GAS_LEFT` selects the `gasleft()` sampled after proxy validation (else `0`). Gas-independent outgoing mode (`useGasLeft = false`) does not zero the inbound binding: always use `incomingCalls[0].gas` there. Formula, matching-site table, and off-chain helpers: `CORE_PROTOCOL_SPEC.md` §C.
 
 The on-chain contracts reconstruct the hash from the proxy's identity (`originalRollupId`, `originalAddress`) and the live call context (`msg.value`, `callData`, the proxy's caller, `MAINNET_ROLLUP_ID` on L1 or `ROLLUP_ID` on L2).
 
@@ -72,7 +72,7 @@ The on-chain contracts reconstruct the hash from the proxy's identity (`original
 
 Delivered flat-call `CALL_BEGIN` always folds zero gas on both chains, even when the inbound entry identity folds a nonzero cap. Outgoing L2 mutable sampling follows proxy authorization, the block check and value transfer; outgoing L2 static sampling follows proxy authorization/storage reads. Use the canonical matrix in CORE §C; gas observation is not a state-version or occurrence identifier.
 
-The hash is fully determined by the fields above; nothing else (caller depth, parent frame, position in the entry) feeds into it. Position is pinned separately, by the rolling hash — see the reentrant table's `expectedL1toL2Hash` key below.
+The hash is fully determined by the fields above; nothing else (caller depth, parent frame, position in the entry) feeds into it. The reentrant key also binds the current rolling hash. The same call can repeat its key when the accumulator is unchanged or restored by rollback. Success and revert candidates may therefore share a key.
 
 ### Cross-chain hash consistency
 
@@ -91,7 +91,7 @@ The hash inputs alone determine the hash, with no positional or contextual term 
 struct L2ToL1Call {
     uint16  revertNextNCalls; // >0 = force-revert the next N calls' state effects (this one included)
     bool    isStatic;         // dispatch via STATICCALL (read-only; value must be 0)
-    uint64  gas;              // gas limit for the target call; 0 = forward all remaining gas
+    uint64  gas;              // EEZ-to-proxy gas budget, including proxy overhead; 0 = uncapped
     address sourceAddress;    // caller identity on the source rollup (used to derive sourceProxy)
     uint64  sourceRollupId;   // caller's rollup ID
     address targetAddress;    // contract to call on this chain
@@ -102,7 +102,7 @@ struct L2ToL1Call {
 
 L2's `CrossChainCall` (`IEEZL2.sol`) is field-for-field identical; only the struct name differs.
 
-The processor (`_processL2ToL1Calls` on L1 / `_processIncomingCalls` on L2) walks the given call array by a plain local index and, for each non-revert-span call, derives the `sourceProxy` address from `(sourceAddress, sourceRollupId)`, auto-creates the proxy if it doesn't exist, and routes the call through `CrossChainProxy.executeOnBehalf(targetAddress, gas, data){value: value}` (the call's `gas` field caps the destination call; `0` forwards all remaining) — a plain `.call`, or a `staticcall` when `isStatic` (a static call carrying value is malformed and reverts `StaticCallWithValue`). If the destination call itself reverts, the proxy's `.call` returns `(success=false, retData=revertReason)` and that is hashed into `CALL_END` — natural reverts need no special wrapping. Each call's identity (its `crossChainCallHash`, with `targetRollupId` = the executing chain's ID) is folded into `CALL_BEGIN`, so the hash commits to *which* call ran, not just its result. Every call's `sourceRollupId` must be in the entry's proven set (its `rollupUpdates` on L1) — enforced at batch validation (`CallSourceNotVerified`).
+The processor (`_processL2ToL1Calls` on L1 / `_processIncomingCalls` on L2) walks the given call array by a plain local index and, for each non-revert-span call, derives the `sourceProxy` address from `(sourceAddress, sourceRollupId)`, auto-creates the proxy if it doesn't exist, and routes the call through `CrossChainProxy.executeOnBehalf(targetAddress, gas, data){value: value}` (the call's `gas` field caps the whole EEZ-to-proxy call, including proxy overhead and target execution; `0` forwards available gas under EVM rules) — a plain `.call`, or a `staticcall` when `isStatic` (a static call carrying value is malformed and reverts `StaticCallWithValue`). If the destination call itself reverts, the proxy's `.call` returns `(success=false, retData=revertReason)` and that is hashed into `CALL_END` — natural reverts need no special wrapping. Each call's identity (its `crossChainCallHash`, with `targetRollupId` = the executing chain's ID) is folded into `CALL_BEGIN`, so the hash commits to *which* call ran, not just its result. Every call's `sourceRollupId` must be in the entry's proven set (its `rollupUpdates` on L1) — enforced at batch validation (`CallSourceNotVerified`).
 
 ### `revertNextNCalls`: forced-revert context
 
@@ -122,7 +122,7 @@ For natural failures — a destination contract that simply `revert`s — `rever
 
 A naturally reverting target normally needs no extra rollback span. Adding one introduces gas overhead and changes which surrounding effects survive: for example, auto-created source proxies and interior logs are also rolled back. The rolling hashes coincide only when the recorded call identities and outcomes remain the same.
 
-**Reentrant reverted calls take a different path entirely.** When the destination contract called from `_processL2ToL1Calls` on L1 / `_processIncomingCalls` on L2 re-enters the manager via a proxy and the caller try/catches, a revert of that nested call is a `success == false` entry in the unified reentrant table — *not* `revertNextNCalls`: the `try/catch` already provides the isolation boundary, and the row runs the reverted frame with its own sub-hash check (see the Reentrant Table section below). For the full situation → structure decision, see "When to use which structure".
+**Reentrant reverted calls take a different path entirely.** When the destination contract called from `_processL2ToL1Calls` on L1 / `_processIncomingCalls` on L2 re-enters EEZ (or EEZL2) via a proxy and the caller try/catches, a revert of that nested call is a `success == false` entry in the unified reentrant table — *not* `revertNextNCalls`: the `try/catch` already provides the isolation boundary, and the row runs the reverted frame with its own sub-hash check (see the Reentrant Table section below). For the full situation → structure decision, see "When to use which structure".
 
 ---
 
@@ -132,7 +132,7 @@ A naturally reverting target normally needs no extra rollback span. Adding one i
 struct ExpectedL1ToL2Call {
     bytes32      expectedL1toL2Hash;           // position key: keccak256(crossChainCallHash ‖ expectedRollingHash)
     L2ToL1Call[] l2ToL1Calls;                  // the reentrant frame's OWN sub-calls, processed in order (subject to gas checks)
-    bytes32      revertedOrStaticRollingHash;  // expected sub-call hash — checked for STATIC / REVERTED kinds; must be 0 for SUCCESS (prover constraint)
+    bytes32      rollingHash;  // L1 checkpoint after callbacks, before NESTED_END; untagged for STATIC
     bool         success;                      // whether the reentrant call returns or reverts
     bytes        returnData;                   // pre-computed return value (revert payload when !success)
 }
@@ -151,18 +151,16 @@ where `crossChainCallHash` already folds `isStatic` (a static read keys distinct
 When a destination contract called by the processor calls back into a proxy (e.g., contract D on L2 calls C's proxy on L2 to reach C on L1), `executeCrossChainCall` detects `_insideExecution() == true` and routes to `_consumeNestedCall`:
 
 1. Compute `expectedL1toL2Hash = keccak256(crossChainCallHash ‖ _rollingHash)`.
-2. Forward-scan the active entry's table from `_lastL1ToL2CallConsumed` (L2: `_lastOutgoingCallConsumed`) — calls are consumed in order, never before the cursor; the first key match IS the entry. On a match, advance the cursor past it, then resolve via `_resolveNestedReentrant`:
-   - Hash `NESTED_BEGIN(crossChainCallHash)` into `_rollingHash`.
-   - Run the frame's **own** `l2ToL1Calls[]` (L2: `incomingCalls[]`) sub-array in order, subject to gas checks, via `_processL2ToL1Calls` on L1 / `_processIncomingCalls` on L2 — these fold into the same continuous `_rollingHash`.
-   - `success == true`: hash `NESTED_END`, return `returnData` to the destination contract (`revertedOrStaticRollingHash` must be zero; otherwise resolution reverts `SuccessRowWithRevertedOrStaticHash`).
-   - `success == false`: check `_rollingHash == revertedOrStaticRollingHash` (else `RollingHashMismatch`), then revert with `returnData` — the terminal revert rolls back the frame's state, hash, and cursor bump.
+2. On either chain, try each matching row in an isolated self-call. Advance the cursor, fold `NESTED_BEGIN`, run the callbacks and compare the resulting hash with the row's `rollingHash`. Any failure (a hash mismatch or another error, such as `InsufficientEntryBalance`) rolls the attempt back. Once a row validates, a successful call folds `NESTED_END` and returns the saved answer. A failed call reverts with the saved payload. The batch proof binds the saved result and the pre-close checkpoint to the same row. The L2 system integration supplies the same checkpoint in each mutable row.
 3. No match: fold `CALL_NOT_FOUND(crossChainCallHash)` into `_rollingHash` and return empty bytes. The divergence surfaces as `RollingHashMismatch` at the entry boundary — it is preserved across explicit `revertNextNCalls` transport through `ContextResult`, but an ordinary enclosing revert erases it. An intervening catch does not protect it from a later enclosing revert. Valid proofs must exclude missing-call and insufficient-gas markers from expected entry/sub-hashes. On L1 there is one additional gate before all of this: the reentrant call's target rollup must be in the executing entry's proven set (`ReentrantDestinationNotVerified`).
+
+EEZ and EEZL2 both scan forward from the current cursor. Once a mutable call commits a row at index j, the next scan begins at j + 1 and skips all earlier rows, including previous nonmatches. A reverting consumption restores the old cursor. A reverted candidate with a wrong sub-hash is retried before its cached payload can reach the caller. If every nested candidate misses, the caller receives empty success and the surviving trace contains the miss marker. A validated cached revert can instead be caught by the caller.
 
 A reverted sub-execution reuses the **host table** for its own deeper reentrant calls (Solidity forbids recursive structs); the live `_rollingHash` folded into each key keeps the contexts distinct. STATIC-kind entries in this table are matched only via `staticCrossChainCall` (their `crossChainCallHash` folds `isStatic = true`, so a CALL-keyed scan can never hit them) — see the Static Entries section.
 
 ### Reverting reentrant calls are table entries too
 
-A reentrant call that **must revert** (the caller catches it with `try/catch`) is a `success == false` entry in the same table — no separate structure, no `revertNextNCalls` wrapper. Its `l2ToL1Calls[]` are any sub-calls that execute (then roll back) during the attempt, `revertedOrStaticRollingHash` is the expected `_rollingHash` after `NESTED_BEGIN` plus those sub-call folds, and `returnData` is the revert payload. Because the terminal revert rolls back the cursor bump, the consumed slot is "un-consumed" again — the hash is restored too, so an identical retry can select that same row again even after a local write. Mutable resolution does not try later matching alternatives after a hash mismatch; see [call-pattern limits](CALL_PATTERN_LIMITS.md).
+A reentrant call that **must revert** (the caller catches it with `try/catch`) is a `success == false` entry in the same table — no separate structure, no `revertNextNCalls` wrapper. Its `l2ToL1Calls[]` are any sub-calls that execute (then roll back) during the attempt, the row's `rollingHash` is the expected `_rollingHash` after `NESTED_BEGIN` plus those sub-call folds, and `returnData` is the revert payload. Because the terminal revert rolls back the cursor bump, the consumed slot is "un-consumed" again — the hash is restored too, so an identical retry can select that same row again even after a local write. EEZ and EEZL2 both try the next eligible row when an attempt fails; see [call-pattern limits](CALL_PATTERN_LIMITS.md).
 
 ### Completeness accounting
 
@@ -201,7 +199,7 @@ for the four cases, builder obligations and regression scenarios.
 | Inner natural revert of a non-reentrant call | Plain call in the frame's array with `revertNextNCalls = 0`; `CALL_END(false, retData)` captures it |
 | Successful call(s) whose state must be force-reverted | `revertNextNCalls > 0` on the first call of the span |
 
-**How the manager picks** (for a reentrant call that hits the manager via a proxy):
+**How EEZ picks** (for a reentrant call that reaches EEZ or EEZL2 via a proxy):
 
 1. If the proxy is in a real STATICCALL frame (its `tstore` self-check reverts), the proxy routes to `staticCrossChainCall`, which computes the hash with `isStatic = true` and scans the active entry's unified table (forward from the cursor) for the key — only STATIC-kind entries can match. Miss → L1 `ExecutionNotFound()` / L2 `EntryNotFound(crossChainCallHash, callGas)`.
 2. Otherwise (normal CALL frame), the proxy routes to `executeCrossChainCall` → `_consumeNestedCall`, which computes the hash with `isStatic = false` and forward-scans for the key. A match resolves as SUCCESS or REVERTED per its `success` flag; a miss folds `CALL_NOT_FOUND` and returns empty bytes (a surviving marker fails against an honest marker-free expected hash; ordinary enclosing rollback can erase it) — identically on L1 and L2.
@@ -215,7 +213,7 @@ for the four cases, builder obligations and regression scenarios.
 ```solidity
 struct RollupUpdate {
     uint64  rollupId;       // which rollup's state changes
-    int192  etherDelta;     // signed ETH change for this rollup; packs with rollupId into one slot
+    uint192 newEtherBalance; // closing L1 ETH balance for this rollup; packs with rollupId into one slot
     bytes32 currentRoot;   // expected pre-root on rollupId — checked against rollups[rid].root
     bytes32 newRoot;       // post-execution root
 }
@@ -230,22 +228,31 @@ struct RollupUpdate {
 - Every delta's rollup must be in the batch's verified set (`RollupNotInBatch`), and `destinationRollupId` must be among the entry's own deltas (`EntryDestinationNotInRollupUpdates`).
 - **Proxy protection**: every executed call's `sourceRollupId` (top-level and every reentrant frame's sub-calls) must be ∈ the entry's deltas (`CallSourceNotVerified`, checked at validation); reentrant / static-read **targets** carry no clear-text field at post time, so they're checked at runtime against the same set (`ReentrantDestinationNotVerified`).
 
+A value-bearing top-level lookup runs the entry's normal accounting checks before its cached revert. Its closing balances (`newEtherBalance`) must account for the incoming value and any other net transfers performed during that attempt. For example, if the caller supplies 1 ETH and the entry makes no other transfers, the closing balances must sum to the opening balances plus 1 ETH. The terminal revert then rolls back both the transfer and the provisional root and balance updates.
+
 The `rollupUpdates` attached to an entry must be the entry's true state transition — the proof is what makes them *correct*; the checks above only make them well-formed and pinned.
 
-### Ether bridging (`etherDelta`)
+### Closing balance (`newEtherBalance`)
 
-`etherDelta` is signed:
-- **Positive**: the rollup gains ETH (deposit / bridged-in)
-- **Negative**: the rollup loses ETH (withdrawal / bridged-out); a negative delta exceeding the rollup's tracked balance reverts `InsufficientRollupBalance`
-- **Zero**: no change
+Before executing calls, L1 initializes a transient spending allowance from the **live opening balances of this entry's `rollupUpdates`**, plus its top-level inbound `msg.value`. Verification elsewhere in the batch does not contribute funds. Each reentrant proxy receipt increases the allowance. Before any outgoing value call, the amount is checked and reserved; exceeding the allowance reverts `InsufficientEntryBalance` before dispatch. Failed calls restore their reservation; a gas-preflight stop occurs before any reservation. Enclosing reverts, including `revertNextNCalls`, roll back allowance changes with the physical transfers; the allowance is not transported through `ContextResult`. It is reset between entries. A budget error escaping a deliberate rollback span is wrapped in `UnexpectedContextRevert`.
+
+This limit protects nonparticipating rollups and excludes unaccounted surplus. It permits liquidity sharing among participants, including proven L2-to-L2 transfers without an intermediate L1 payout. It does not replace the circuit's per-rollup solvency obligation or the aggregate invariant below. Builders must simulate this runtime limit.
+
+`newEtherBalance` is the rollup's absolute L1 balance after the entry:
+
+```
+newEtherBalance = opening balance + inbound ETH credited to the rollup − outbound ETH it paid (surviving flows only)
+```
+
+The opening balance is the rollup's live `rollups(rid).etherBalance` plus the effects of earlier entries in the same root chain, so the builder must know it when building the entry. Per-rollup solvency, including direct L2-to-L2 transfers, is a circuit obligation ([CORE §A.1 Prover constraints](CORE_PROTOCOL_SPEC.md#prover-constraints)); L1 checks only the aggregate below.
 
 Per-entry on L1, the contract verifies at the end of `_executeEntry`:
 
 ```
-Σ rollupUpdates[i].etherDelta == _entryEtherDelta
+Σ participating rollups' closing etherBalance == _entryTotalAvailableEther
 ```
 
-where `_entryEtherDelta` is a transient net accumulator: SET to the entry-point call's `msg.value` at the top level (0 for `executeL2Txs` and immediate entries — a dirty accumulator there reverts `ResidualEntryEtherIn`), INCREMENTED by every reentrant call's `msg.value`, and DECREMENTED by the `value` of every **successful** non-static call the processor executes (a failed call's ETH never leaves the manager). Calls inside a `revertNextNCalls` span contribute to **neither** side: the span's revert rolls back their ETH transfers and their accumulator writes together — even though the rolling hash still records their actual success/failure outcomes. Mismatch reverts `EtherDeltaMismatch`.
+`_entryTotalAvailableEther` is the unsigned transient total described above: top-level inbound value plus participating opening balances and reentrant receipts, less outgoing reservations. Failed dispatch restores its reservation. `_applyRollupUpdates` writes each `newEtherBalance` and returns their sum; a mismatch with the available total reverts `EtherBalanceMismatch`. Algebraically, this enforces `Σ rollupUpdates[i].newEtherBalance == Σ opening balances + accounted inbound ETH − successful outbound ETH`, without a separate net-flow accumulator. Calls inside a `revertNextNCalls` span contribute to neither side of that net-flow equation: the span's revert rolls back their ETH transfers and transient writes together, even though the rolling hash still records their actual success/failure outcomes.
 
 L2 has no per-table ether ledger. `executeCrossChainCall` forwards `msg.value` to `SYSTEM_ADDRESS`; system loads add `msg.value` to pooled funds used by incoming transfers. Replacement retains unused balance, and reverts unwind transfers. Issuance/burn semantics and aggregate inventory across partial consumption/replacement require a node/circuit policy; see [L2 funding and inventory](CORE_PROTOCOL_SPEC.md#l2-funding-and-inventory).
 
@@ -273,7 +280,7 @@ CALL_NOT_FOUND (5)   keccak256(prev, 0x05, crossChainCallHash)   // reentrant no
 CALL_INSUFFICIENT_GAS (6) keccak256(prev, 0x06)                 // after CALL_BEGIN; stop this local array
 ```
 
-At the entry boundary the accumulator is compared once against `entry.rollingHash` (`RollingHashMismatch` — also catches a `CALL_NOT_FOUND` divergence), plus L1's ether invariant (`EtherDeltaMismatch`); then, if `!entry.success`, the entry reverts with `entry.returnData`. There are no cursor-vs-length checks: each frame's call array is processed in order, subject to gas checks, and the unified reentrant table may contain legitimately-unused entries (see Completeness accounting). Static resolutions use a simpler **untagged** accumulator (`keccak256(prev, success, retData)` from `bytes32(0)`). Full hash-chain semantics — the no-index rationale, worked examples, static disambiguation: `CORE_PROTOCOL_SPEC.md` §E.
+At the entry boundary the accumulator is compared once against `entry.rollingHash` (`RollingHashMismatch` — also catches a `CALL_NOT_FOUND` divergence), plus L1's ether invariant (`EtherBalanceMismatch`); then, if `!entry.success`, the entry reverts with `entry.returnData`. There are no cursor-vs-length checks: each frame's call array is processed in order, subject to gas checks, and the unified reentrant table may contain legitimately-unused entries (see Completeness accounting). Static resolutions use a simpler **untagged** accumulator (`keccak256(prev, success, retData)` from `bytes32(0)`). Full hash-chain semantics — the no-index rationale, worked examples, static disambiguation: `CORE_PROTOCOL_SPEC.md` §E.
 
 ---
 
@@ -291,15 +298,15 @@ On L1, `postAndVerifyBatch` itself runs the leading L2Tx entries inline and can 
 
 ### Immediate / deferred split (L1 `postAndVerifyBatch`)
 
-`postAndVerifyBatch` takes a single `ProofSystemBatchPerVerificationEntries calldata batch` argument (NOT an array). The batch carries `expectedRootPerRollup[]` (optional composer-supplied root assertions), `entries[]`, `staticEntries[]`, `immediateEntryCount`, `immediateStaticEntryCount`, `proofSystems[]` (strictly increasing by address), `rollupIdsWithProofSystems[]` (strictly ascending by `rollupId`, each row carrying a strictly-increasing `proofSystemIndexes[]` into `proofSystems[]`), `blobIndices[]`, `callData`, `proofs[]` (one per PS), `blockNumber` (the single L1 block the batch binds to; `0` = no block context, `type(uint64).max` = latest), and `bindMsgSenderInPublicInput` (true folds `msg.sender` into the public input — front-run protection). `immediateEntryCount` / `immediateStaticEntryCount` are UNPROVEN dispatch params — not folded into the public input, so the immediate/persistent split can be re-tuned without re-proving. See `MULTI_PROVER_SPEC.md` for the proof-public-inputs construction.
+`postAndVerifyBatch` takes a single `ProofSystemBatchPerVerificationEntries calldata batch` argument (NOT an array). The batch carries `expectedRootPerRollup[]` (optional composer-supplied root assertions), `entries[]`, `staticEntries[]`, `immediateEntryCount`, `immediateStaticEntryCount`, `proofSystems[]` (strictly increasing by address), `rollupIdsWithProofSystems[]` (strictly ascending by `rollupId`, each row carrying a strictly-increasing `proofSystemIndexes[]` into `proofSystems[]` and opaque `bytes32 builderData`), `blobIndices[]`, `callData`, `proofs[]` (one per PS), and `bindMsgSenderInPublicInput` (true folds `msg.sender` into the public input — front-run protection). `immediateEntryCount` / `immediateStaticEntryCount` are UNPROVEN dispatch params — not folded into the public input, so the immediate/persistent split can be re-tuned without re-proving. See `MULTI_PROVER_SPEC.md` for the proof-public-inputs construction.
 
 Flow (numbered as in the code):
 
 0. **Reentry guard** — revert `PostBatchReentry` if `_insideExecution()` or `_transientEntriesLength != 0`.
 1. (**1a**) Check every `expectedRootPerRollup` pin against the live root (`ExpectedRootMismatch`), then (**1**) **structural validation** via `_validateBatchStructure(batch)`: PS/rollup sorting + registration, per-rollup PS-index ranges, per-entry `rollupUpdates` rules + `destinationRollupId ∈ deltas` + call-source pinning, per-static-entry pin rules, the immediate-prefix bounds (`ImmediateCountExceedsEntries`, `ImmediateStaticEntryCountExceedsStaticEntries`, `ImmediateCountStrandsLeadingL2Tx`), and L2Tx canonicality (`L2TxEntryNotCanonical` — defensive check, see CORE §A.1).
-2. **Fetch vkeys**: `_getVerificationKeysPerRollup` calls each rollup's manager via `IRollupContract.checkProofSystemsAndGetVkeys(subset)` (the manager enforces its own threshold and per-PS membership; static callbacks cannot complete state writes).
-3. **Verify all proofs atomically**: `_verifyProofSystemBatch` builds `sharedPublicInput` (entry hashes, static-entry hashes, blob hashes, `keccak(callData)`, per-rollup `customData` fetched via `getCustomData(batch.blockNumber)`, and the bound sender) plus a per-PS accumulator, and calls `IProofSystem.verify(proofs[k], publicInputsHash[k])` for each PS — false returns revert with `InvalidProof`; verifier reverts propagate their original error. Either unwinds the batch.
-4. **Mark verified-this-block** (`_markVerifiedBlockAndResetQueues(rid)`): zeros `entryQueueLength` / `staticEntryQueueIndex` and resets `entryQueueIndex` without deleting mapping entries on **every** verify — a same-block re-verify REPLACES (does not append to) the prior batch's entries. Sets the read gate (`lastVerifiedBlock(rid) == block.number`) for `executeCrossChainCall` / `executeL2Txs(rollupId)`.
+2. **Fetch vkeys**: `_getVerificationKeysPerRollup` calls each rollup contract via `IRollupContract.checkProofSystemsAndGetVkeys(subset)` (the rollup contract enforces its own threshold and per-PS membership; static callbacks cannot complete state writes).
+3. **Verify all proofs atomically**: `_verifyProofSystemBatch` builds `sharedPublicInput` (entry hashes, static-entry hashes, blob hashes, `keccak(callData)`, per-rollup `customData` fetched via `getCustomData(batch.rollupIdsWithProofSystems[r].builderData)`, and the bound sender) plus a per-PS accumulator, and calls `IProofSystem.verify(proofs[k], publicInputsHash[k])` for each PS — false returns revert with `InvalidProof`; verifier reverts propagate their original error. Either unwinds the batch.
+4. **Mark verified-this-block** (`_markVerifiedBlockAndResetQueues(rid)`): zeros `entryQueueLength` / `staticEntryQueueIndex` and resets `entryQueueIndex` without deleting mapping entries on **every** verify — a same-block re-verify replaces only entries in that rollup's destination queues (no append). Joint entries stored in other rollups' queues remain eligible under their live-root checks; see the [Settlement Model](CORE_PROTOCOL_SPEC.md#settlement-model). Sets the read gate (`lastVerifiedBlock(rid) == block.number`) for `executeCrossChainCall` / `executeL2Txs(rollupId)`.
 5. (**5+6**) **Drain the leading L2Tx run inline, straight from calldata**: while `entries[i].proxyEntryHash == 0` and `i < immediateEntryCount`, self-call `_attemptExecuteImmediateL2Txs(entries[i])`; advance after success or a nonempty caught failure (emitting `L2TxSkipped(i, revertData)`). Empty revert data aborts with `ImmediateL2TxOutOfGas(i)` before emission; any outer revert discards skip logs. The entries are never SSTOREd whole — only each entry's reentrant table is parked transiently for the duration of its run. A non-empty run where nothing succeeded reverts `AllImmediateL2TxsFailed`.
 6. (**7**) **Meta hook**: if entries remain in the immediate prefix past the leading L2Tx run, `msg.sender` must have code to receive the hook (revert `MetaEntriesWithoutReceiver` otherwise); copy `entries[i..immediateEntryCount)` into `_transientEntries` and `staticEntries[0..immediateStaticEntryCount)` into `_transientStaticEntries`, incrementing their transient lengths from zero, then call `IMetaCrossChainReceiver(msg.sender).executeMetaCrossChainTransactions()`. The hook can invoke `executeCrossChainCall` / `executeL2Txs(rollupId)` to consume the transient entries (one global cursor, in array order). If no hook fires (empty immediate prefix, or one drained entirely by the L2Tx run) a non-zero `immediateStaticEntryCount` reverts `ImmediateStaticEntriesWithoutImmediateEntries` — the transient static pool is only reachable through the hook, so the declared entries would be silently dropped.
 7. (**8**) `_saveRemainderEntries(batch)` (**unconditionally** — even if the meta hook left transient entries unconsumed): push `entries[immediateEntryCount..]` to `verificationByRollup[entry.destinationRollupId].entryQueue` and `staticEntries[immediateStaticEntryCount..]` to the corresponding `staticEntryQueue`. Each entry's `RollupUpdate.currentRoot` is checked at consumption time. A later entry is blocked if a skipped transition leaves a required rollup root unmatched. Dependencies on other L1 state need their own checks.
@@ -312,7 +319,7 @@ A batch with `immediateEntryCount == 0` means no inline execution and no meta-ho
 Delivery units differ by direction. An execution entry describes work; several entries can execute within one L1 transaction.
 
 - **L1→L2**: Each committed top-level mutable call consumes one L1 entry and is delivered in its own system-only `executeIncomingCrossChainCall` transaction on L2. That delivery replaces the L2 table and executes `entries[0]`; reentrant work stays within its open frame. Separate top-level calls from the same L1 transaction have separate L2 deliveries. The inbound identity includes `incomingCalls[0].gas`, so it equals the L1 source identity only when that gas field is zero; the circuit/integration must correlate the source occurrence and inbound fields explicitly.
-- **L2→L1**: One source L2 transaction is represented by one L1 L2Tx entry (`proxyEntryHash == 0`), whose `l2ToL1Calls[]` may contain several top-level calls. `postAndVerifyBatch` can execute multiple such entries in one L1 transaction; queued entries can be consumed through `executeL2Txs`. On L2, the original user transaction consumes the previously loaded table.
+- **L2→L1**: One source L2 transaction is represented by one L1 L2Tx entry (`proxyEntryHash == 0`), whose `l2ToL1Calls[]` may contain several top-level calls. `postAndVerifyBatch` can execute multiple such entries in one L1 transaction; queued entries can be consumed through `executeL2Txs`. On L2, the system loads one table per user transaction (`loadExecutionTable`), right before it, and that transaction consumes it. Sharing a table across transactions is not prevented, but any transaction making a matching call can then consume another's entry, skipped entries are lost, and static entries pinned to `expectedEntryIndex` see a cursor other transactions moved.
 
 For example, two proxy calls in one L2 transaction consume two L2 entries but execute together in one L1 L2Tx entry; see [the two-call fixture](../script/e2e/scenarios/multi_call/L2_to_L1/multi-call-twiceL2/E2EMultiCallTwiceL2.s.sol). Keep reentrant calls within their containing entry/frame rather than splitting them into independent deliveries.
 
@@ -343,7 +350,7 @@ Alice on L1 calls a contract B on L2. B's proxy on L1 forwards Alice's call to L
     rollingHash         = seed(rollupUpdates, proxyEntryHash)   // no calls: the hash is just the seed
     success             = true
     returnData          = <B's return>   // pre-computed by the prover
-    rollupUpdates         = [ { rollupId=L2, currentRoot=S0, newRoot=S1, etherDelta=v } ]
+    rollupUpdates         = [ { rollupId=L2, currentRoot=S0, newRoot=S1, newEtherBalance=B0+v } ]   // B0 = L2's opening balance
 ```
 
 (An immediate L2Tx entry for the batch's other work can live in the same batch ahead of this one, with `proxyEntryHash == 0`.)
@@ -383,7 +390,7 @@ Alice on L2 (through contract D) calls a contract C on L1.
                      → CALL_END(true, <C's return>) )
     success     = true
     returnData  = ""
-    rollupUpdates = [ { rollupId=L2, currentRoot=S0, newRoot=S1, etherDelta=0 } ]
+    rollupUpdates = [ { rollupId=L2, currentRoot=S0, newRoot=S1, newEtherBalance=B0 } ]   // no value moves
 ```
 
 (Often this is `entries[0]` with `immediateEntryCount = 1`, executed inline by `postAndVerifyBatch`; a non-leading L2Tx entry is queued and consumed via `executeL2Txs(L2)`.)
@@ -420,7 +427,7 @@ Alice on L1 calls D's proxy on L1 (D lives on L2). D, while executing on L2, cal
                      → CALL_END(true, abi.encode(1)) )
     success     = true
     returnData  = <D's return on L2>
-    rollupUpdates = [ { rollupId=L2, currentRoot=S0, newRoot=S1, etherDelta=0 } ]
+    rollupUpdates = [ { rollupId=L2, currentRoot=S0, newRoot=S1, newEtherBalance=B0 } ]   // no value moves
 ```
 
 **L2 execution table** (loaded atomically by `executeIncomingCrossChainCall`):
@@ -434,7 +441,7 @@ Alice on L1 calls D's proxy on L1 (D lives on L2). D, while executing on L2, cal
         // fireHash = the L2 _rollingHash right after CALL_BEGIN of the D call — the point the
         // reentrant call fires
         incomingCalls = [],                 // nothing executes on L2 inside this frame
-        revertedOrStaticRollingHash = 0,    // required 0 for a SUCCESS frame (prover constraint)
+        rollingHash = H(fireHash → NESTED_BEGIN(crossChainCallHash) → ...sub-call folds...),
         success = true,
         returnData = abi.encode(1)          // C's pre-computed return
     } ]
@@ -463,7 +470,7 @@ Alice on L2 calls A's proxy on L2 (A lives on L1). A, while executing on L1, cal
                                         ‖ fireHash ),
         // fireHash = the L1 _rollingHash right after CALL_BEGIN of the Alice→A call
         l2ToL1Calls = [],                   // nothing executes on L1 inside this frame
-        revertedOrStaticRollingHash = 0,    // required 0 for a SUCCESS frame (prover constraint)
+        rollingHash = H(fireHash → NESTED_BEGIN(crossChainCallHash) → ...sub-call folds...),
         success = true,
         returnData = abi.encode(1)          // B's pre-computed return
     } ]
@@ -472,7 +479,7 @@ Alice on L2 calls A's proxy on L2 (A lives on L1). A, while executing on L1, cal
                      → CALL_END(true, <A's return>) )
     success     = true
     returnData  = ""
-    rollupUpdates = [ { rollupId=L2, currentRoot=S0, newRoot=S1, etherDelta=0 } ]
+    rollupUpdates = [ { rollupId=L2, currentRoot=S0, newRoot=S1, newEtherBalance=B0 } ]   // no value moves
 ```
 
 **L2 execution table** (`loadExecutionTable`):
@@ -529,14 +536,14 @@ When a reentrant cross-chain call **must revert** (e.g., the destination wraps t
         // fireHash = the live _rollingHash at the instant B's proxy is called — this pins the
         // exact execution point, replacing any positional coordinates
     l2ToL1Calls = [],                     // sub-calls that run (then roll back) during the attempt
-    revertedOrStaticRollingHash = H( NESTED_BEGIN(crossChainCallHash) folded onto fireHash
+    rollingHash = H( NESTED_BEGIN(crossChainCallHash) folded onto fireHash
                                      → ...sub-call folds... ),   // tagged schema, checked before reverting
     success = false,
     returnData = <revert payload>,
 }
 ```
 
-When B's proxy is called from inside D's execution (a normal CALL frame), the call routes to `executeCrossChainCall` → `_consumeNestedCall`, which matches the frame by its position key, advances the cursor, folds `NESTED_BEGIN`, runs the frame's own sub-array, checks the sub-hash against `revertedOrStaticRollingHash`, and reverts with the cached payload. D catches the revert and continues; the terminal revert rolled back the sub-calls' state **and** the cursor bump, so nothing was consumed.
+When B's proxy is called from inside D's execution (a normal CALL frame), the call routes to `executeCrossChainCall` → `_consumeNestedCall`, which matches the frame by its position key, advances the cursor, folds `NESTED_BEGIN`, runs the frame's own sub-array, checks the sub-hash against the row's `rollingHash`, and reverts with the cached payload. D catches the revert and continues; the terminal revert rolled back the sub-calls' state **and** the cursor bump, so nothing was consumed.
 
 ### Same action twice (sequential)
 
@@ -566,12 +573,12 @@ For sub-calls **within** a single entry, placement follows the frame structure: 
 
 | Aspect | L1 (`EEZ`) | L2 (`EEZL2`) |
 |---|---|---|
-| **How loaded** | `postAndVerifyBatch(ProofSystemBatchPerVerificationEntries calldata batch)` — single struct (not array) carrying `expectedRootPerRollup[]`, `entries[]`, `staticEntries[]`, `immediateEntryCount`, `immediateStaticEntryCount`, `proofSystems[]`, `rollupIdsWithProofSystems[]`, `blobIndices[]`, `callData`, `proofs[]`, `blockNumber`, `bindMsgSenderInPublicInput` | `loadExecutionTable(entries, staticEntries)` by `SYSTEM_ADDRESS`; OR `executeIncomingCrossChainCall(...)` for inbound delivery from another rollup (system-only, atomically loads + executes `entries[0]`) |
-| **State deltas** | Required: ≥1 per entry, strictly increasing by rollupId, all in batch, `destinationRollupId` ∈ deltas, call sources ∈ deltas (all validation-time); `currentRoot` checked at consumption (match predicate + `RootMismatch` gate); `etherDelta` accounted | No `rollupUpdates` field at all — the L2 entry struct omits it (no rollup state on L2) |
-| **Matching logic** | Forward-scan from the per-rollup cursor (`_findMatchingEntry`) for the first FULL match: `proxyEntryHash` + `destinationRollupId == destRid` + every `currentRoot` pin live; non-matches skipped; end-of-queue → `ExecutionNotFound`. Transient branch uses one global cursor with the same predicate | Forward-scan `entries` from `entryIndex` by `proxyEntryHash` alone; end-of-table → `EntryNotFound(bytes32 crossChainCallHash, uint64 callGas)` |
+| **How loaded** | `postAndVerifyBatch(ProofSystemBatchPerVerificationEntries calldata batch)` — single struct (not array) carrying `expectedRootPerRollup[]`, `entries[]`, `staticEntries[]`, `immediateEntryCount`, `immediateStaticEntryCount`, `proofSystems[]`, `rollupIdsWithProofSystems[]`, `blobIndices[]`, `callData`, `proofs[]`, `bindMsgSenderInPublicInput` | `loadExecutionTable(entries, staticEntries)` by `SYSTEM_ADDRESS`; OR `executeIncomingCrossChainCall(...)` for inbound delivery from another rollup (system-only, atomically loads + executes `entries[0]`) |
+| **State deltas** | Required: ≥1 per entry, strictly increasing by rollupId, all in batch, `destinationRollupId` ∈ deltas, call sources ∈ deltas (all validation-time); `currentRoot` checked at consumption (match predicate + `RootMismatch` gate); `newEtherBalance` summed in the ether invariant | No `rollupUpdates` field at all — the L2 entry struct omits it (no rollup state on L2) |
+| **Matching logic** | Forward-scan from the per-rollup cursor for FULL matches (`_entryMatches`: `proxyEntryHash` + `destinationRollupId == destRid` + every `currentRoot` pin live); non-matches skipped, each match tried until one validates (any failed attempt is undone and the next match tried); every match failed → the last failure is re-raised, no match → `ExecutionNotFound`. Transient branch uses one global cursor with the same predicate | Forward-scan `entries` from `entryIndex` by `proxyEntryHash` alone, same retry; every match failed → the last failure is re-raised, no match → `EntryNotFound(bytes32 crossChainCallHash, uint64 callGas)` |
 | **Top-level reverting call** | Normal `ExecutionEntry` with `success = false` — run, verified, then reverted with `returnData` (no fallback pool) | Same |
 | **Static entries** | Pool: batch `staticEntries[]` → `_transientStaticEntries` (leading `immediateStaticEntryCount`, scanned exclusively while a batch is mid-flight) / per-rollup `staticEntryQueue`. Match: `proxyEntryHash` + `destinationRollupId` + all `expectedRoots` pins live (full scan). | `staticEntries` pool, matched by `proxyEntryHash` + `expectedEntryIndex == entryIndex` (no roots to pin) |
-| **Ether accounting** | Per-entry invariant `Σ etherDelta == _entryEtherDelta` (net inbound − successful outbound) | Pooled system funding pays incoming calls; outgoing call value goes to `SYSTEM_ADDRESS`. No per-table ledger. |
+| **Ether accounting** | Per-entry closing balances equal `_entryTotalAvailableEther` (equivalently `Σ newEtherBalance == opening total + net inbound − successful outbound`) | Pooled system funding pays incoming calls; outgoing call value goes to `SYSTEM_ADDRESS`. No per-table ledger. |
 | **Repeated call identity** | Successful consumption advances to the next matching row. A revert restores the cursor, so an identical retry can select the same row. | Same |
 | **Immediate/deferred split** | Leading L2Tx run executed straight from calldata; meta-hook remainder in `_transientEntries` / `_transientStaticEntries`; rest published to per-rollup queues **unconditionally** (`currentRoot` checks rollup state; L1 determines settlement order across queues) | No transient tables — all entries go directly to `entries` / `staticEntries` |
 | **Meta hook** | `IMetaCrossChainReceiver(msg.sender).executeMetaCrossChainTransactions()` if immediate-prefix entries remain past the leading L2Tx run (codeless sender reverts `MetaEntriesWithoutReceiver`) | Not present |
@@ -591,7 +598,7 @@ Use Solidity revert for top-level failures (whole-transaction abort). Use `rever
 
 ### Never mark a reverting reentrant call `success = true`
 
-A `success = true` reentrant entry commits its frame into the host's continuous rolling hash and returns. A call the destination expects to revert must be a `success = false` entry — `_resolveNestedReentrant` verifies the sub-hash and then reverts with `returnData`, rolling back the frame's state and cursor bump so the protocol observes "attempted and failed" exactly. Don't wrap it in `revertNextNCalls` either — that mechanism is for forced-reverting *successful* calls in a frame's flat array, not for reentrant frames.
+A `success = true` reentrant entry commits its frame into the host's continuous rolling hash and returns. A call the destination expects to revert must be a `success = false` entry — `_attemptNestedCall` verifies the checkpoint and the caller then reverts with `returnData`, rolling back the frame's state and cursor bump so the protocol observes "attempted and failed" exactly. Don't wrap it in `revertNextNCalls` either — that mechanism is for forced-reverting *successful* calls in a frame's flat array, not for reentrant frames.
 
 ### Never split nested calls into separate transactions
 
@@ -627,7 +634,7 @@ TX1 on L1: Alice → L2 proxy → executeCrossChainCall
 - On L1, calls produced by `executeCrossChainCall` have `sourceRollupId = MAINNET (0)` — top-level and reentrant alike.
 - On L2, calls produced by `executeCrossChainCall` have `sourceRollupId = ROLLUP_ID` (this L2's ID).
 - `isStatic` is part of the hash: a read-only call and an otherwise-identical state-changing call hash differently. Static hashes always carry `value = 0`.
-- On L1, every supplied local call's `sourceRollupId` must be in the entry's proven `rollupUpdates` set. L2 has no corresponding proven-rollup set and trusts the system-loaded tables. Both managers reject creating a source proxy for their own rollup ID (`SameNetworkProxy`).
+- On L1, every supplied local call's `sourceRollupId` must be in the entry's proven `rollupUpdates` set. L2 has no corresponding proven-rollup set and trusts the system-loaded tables. EEZ and EEZL2 both reject creating a source proxy for their own rollup ID (`SameNetworkProxy`).
 
 ### Don't rely on positional grouping across frames
 

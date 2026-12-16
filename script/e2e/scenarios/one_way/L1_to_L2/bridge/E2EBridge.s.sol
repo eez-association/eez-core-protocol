@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {e2eRollupId} from "../../../shared/E2EHelpers.sol";
+import {e2eRollupId, closingEtherBalance} from "../../../shared/E2EHelpers.sol";
 
 import {Script, console} from "forge-std/Script.sol";
 import {EEZ} from "../../../../../../src/EEZ.sol";
@@ -35,7 +35,7 @@ import {
 //  L1 side (Execute):
 //    BridgeSender.bridge{value: bridgeAmount()}() → L2_PROXY.call{value: bridgeAmount()}("")
 //    → EEZ.executeCrossChainCall consumes the L1 entry; manager balance grows by bridgeAmount()
-//    (the etherDelta on the RollupUpdate records the cross-chain effect on L2's view).
+//    (the RollupUpdate's newEtherBalance records the cross-chain effect on L2's view).
 //
 //  L2 side (ExecuteL2):
 //    SYSTEM_ADDRESS calls managerL2.executeIncomingCrossChainCall{value: bridgeAmount()}(...)
@@ -85,7 +85,7 @@ abstract contract BridgeActions {
             rollupId: e2eRollupId(),
             currentRoot: keccak256("l2-initial-state"),
             newRoot: keccak256("l2-state-after-bridge"),
-            etherDelta: int192(int256(bridgeAmount()))
+            newEtherBalance: closingEtherBalance(e2eRollupId(), int256(bridgeAmount()))
         });
 
         bytes32 proxyEntryHash = _callHash(l2Destination, sender);

@@ -4,6 +4,16 @@ Run from the repository root. Set the variables below; use **proxy addresses** i
 `PRIVATE_KEY` must belong to the Rollup owner for registration, or the relevant ProxyAdmin
 owner for upgrades. Remove `--broadcast` to simulate. Receipts: `broadcast/`.
 
+## Cross-chain proxy bytecode
+
+Each EEZ and EEZL2 implementation deploys its own `CrossChainProxyBytecode` provider.
+The manager executes CREATE2 and remains the deployer and authorized caller through upgrades.
+The provider address and init-code hash are immutable and require no deployment arguments or storage slots.
+
+The provider pins the `v0.1.0-rc.3` init code, including metadata, independently of local builds.
+Switching from the source build changes the hash and predicted addresses. Upgrade scripts reject
+a hash mismatch. Use the manager’s `PROXY_INIT_CODE_HASH` for address prediction.
+
 ## Full deployment
 
 L1: upgradeable EEZ + upgradeable Rollup + ECDSA proof system + registration (threshold 1).
@@ -54,7 +64,7 @@ forge script deployment/Deploy.s.sol:RegisterRollup \
 
 For multiple proof systems, use parallel arrays: `"[$PS1,$PS2]"`, `"[$VK1,$VK2]"`.
 `RollupDeployment.sol` is a Solidity helper for tests/devnets, not a CLI script.
-[DeployBridge.s.sol](../script/DeployBridge.s.sol) now CREATE2-deploys the implementation
+[DeployBridge.s.sol](../script/DeployBridge.s.sol) CREATE2-deploys the implementation
 and transparent proxy, setting its bridge admin atomically during construction.
 `ConfigureBridge` then sets EEZ, counterpart and rollup ID once, as that admin.
 

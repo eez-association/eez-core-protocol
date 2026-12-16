@@ -165,12 +165,11 @@ contract GasExecPaths is GasFixture {
         psIdx[0] = 0;
 
         RollupIdWithProofSystems[] memory rps = new RollupIdWithProofSystems[](2);
-        rps[0] = RollupIdWithProofSystems({rollupId: uint64(rA.id), proofSystemIndexes: psIdx});
-        rps[1] = RollupIdWithProofSystems({rollupId: uint64(rB.id), proofSystemIndexes: psIdx});
+        rps[0] = RollupIdWithProofSystems({rollupId: uint64(rA.id), proofSystemIndexes: psIdx, builderData: bytes32(0)});
+        rps[1] = RollupIdWithProofSystems({rollupId: uint64(rB.id), proofSystemIndexes: psIdx, builderData: bytes32(0)});
 
         batch = ProofSystemBatchPerVerificationEntries({
             expectedRootPerRollup: new ExpectedRootPerRollup[](0),
-            blockNumber: 0,
             bindMsgSenderInPublicInput: false,
             entries: entries,
             staticEntries: _emptyStaticEntries(),
@@ -360,7 +359,7 @@ contract GasExecPaths is GasFixture {
     function _noopDelta() internal view returns (RollupUpdate[] memory d) {
         bytes32 cur = _getRollupState(rA.id);
         d = new RollupUpdate[](1);
-        d[0] = RollupUpdate({rollupId: uint64(rA.id), currentRoot: cur, newRoot: cur, etherDelta: 0});
+        d[0] = RollupUpdate({rollupId: uint64(rA.id), currentRoot: cur, newRoot: cur, newEtherBalance: 0});
     }
 
     /// One EXECUTED immediate L2Tx entry (proxyEntryHash == 0) with `nSink` plain L2ToL1Calls and

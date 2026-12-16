@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {e2eRollupId} from "../../../shared/E2EHelpers.sol";
+import {e2eRollupId, closingEtherBalance} from "../../../shared/E2EHelpers.sol";
 
 import {Script, console} from "forge-std/Script.sol";
 import {EEZL2} from "../../../../../../src/L2/EEZL2.sol";
@@ -184,7 +184,7 @@ abstract contract NestedCallRevertL2Actions {
             rollupId: e2eRollupId(),
             currentRoot: keccak256("l2-initial-state"),
             newRoot: keccak256("l2-state-after-nested-call-revert-l2"),
-            etherDelta: 0
+            newEtherBalance: closingEtherBalance(e2eRollupId(), 0)
         });
 
         // The L2Tx entry's top-level call: SafeCAP.incrementProxy() runs on L1, sourced at alice@L2.
@@ -209,15 +209,15 @@ abstract contract NestedCallRevertL2Actions {
 
         // Sub-frame hash at the revert point: NESTED_BEGIN over an empty sub-array (the
         // reverted L2 frame makes no calls back into L1). No NESTED_END: the manager checks
-        // `revertedOrStaticRollingHash` right after the sub-calls run and then reverts —
-        // NESTED_END is folded only on the success path (`_resolveNestedReentrant`).
+        // `rollingHash` right after the sub-calls run and then reverts —
+        // NESTED_END is folded only on the success path (`_consumeNestedCall`).
         bytes32 revertedSubHash = RollingHashBuilder.appendNestedBegin(rhFire, ccInner);
 
         ExpectedL1ToL2Call[] memory nested = new ExpectedL1ToL2Call[](1);
         nested[0] = ExpectedL1ToL2Call({
             expectedL1toL2Hash: expectedL1toL2Hash(ccInner, rhFire),
             l2ToL1Calls: noCalls(),
-            revertedOrStaticRollingHash: revertedSubHash,
+            rollingHash: revertedSubHash,
             success: false,
             returnData: _revertData()
         });
