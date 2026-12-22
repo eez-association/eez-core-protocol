@@ -2,6 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {deployRollup} from "../../deployment/RollupDeployment.sol";
+import {deployCrossChainProxyImplementation} from "../../deployment/CrossChainProxyDeployment.sol";
 
 import {Test} from "forge-std/Test.sol";
 import {EEZ} from "../../src/EEZ.sol";
@@ -12,7 +13,7 @@ contract RollupRegistrationTest is Test {
     Rollup internal manager;
 
     function setUp() public {
-        registry = new EEZ(makeAddr("recovery"));
+        registry = new EEZ(makeAddr("recovery"), deployCrossChainProxyImplementation());
         manager = deployRollup(address(registry), address(this), 0, new address[](0), new bytes32[](0));
     }
 

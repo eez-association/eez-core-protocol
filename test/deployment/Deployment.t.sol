@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.34;
+pragma solidity 0.8.39;
 
 import {Test} from "forge-std/Test.sol";
 import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
@@ -11,6 +11,7 @@ import {
     TransparentUpgradeableProxy
 } from "@openzeppelin/contracts/proxy/transparent/TransparentUpgradeableProxy.sol";
 import {DeploymentBase} from "../../deployment/Deploy.s.sol";
+import {deployCrossChainProxyImplementation} from "../../deployment/CrossChainProxyDeployment.sol";
 import {UpgradeEEZ} from "../../deployment/Upgrade.s.sol";
 import {EEZ} from "../../src/EEZ.sol";
 import {Rollup} from "../../src/rollupContract/Rollup.sol";
@@ -21,7 +22,7 @@ import {ECDSAProofSystem} from "../../src/proofSystems/ECDSAProofSystem.sol";
 contract EEZV2Mock is EEZ, Initializable {
     uint256 public v2Value;
 
-    constructor(address recovery) EEZ(recovery) {
+    constructor(address recovery) EEZ(recovery, deployCrossChainProxyImplementation()) {
         _disableInitializers();
     }
 
@@ -72,7 +73,7 @@ contract DeploymentHarness is DeploymentBase {
 contract DeploymentTest is Test {
     bytes32 constant ADMIN_SLOT = bytes32(uint256(keccak256("eip1967.proxy.admin")) - 1);
     bytes32 constant IMPLEMENTATION_SLOT = bytes32(uint256(keccak256("eip1967.proxy.implementation")) - 1);
-    bytes32 constant RC3_PROXY_INIT_CODE_HASH = 0x26f77730044fbffb547593b1a676eb53cbbb9a57879c3f2cf090cee88a283a4a;
+    bytes32 constant PINNED_PROXY_INIT_CODE_HASH = 0xd25f7a74495c75bcda879e3862dc683791fc2d7a2dc4f419ae240aa4dd9a3b22;
     bytes32 constant KEY = keccak256("verification key");
     address upgradeOwner = makeAddr("upgrade owner");
     address recovery = makeAddr("recovery");
@@ -96,7 +97,7 @@ contract DeploymentTest is Test {
 
     function testDeploymentConfigurationAndPermissions() public view {
         assertEq(eez.RECOVERY_ADDRESS(), recovery);
-        assertEq(eez.PROXY_INIT_CODE_HASH(), RC3_PROXY_INIT_CODE_HASH);
+        assertEq(eez.PROXY_INIT_CODE_HASH(), PINNED_PROXY_INIT_CODE_HASH);
         assertEq(rollup.EEZContract(), address(eez));
         assertEq(rollup.owner(), address(this));
         assertEq(rollup.threshold(), 1);
@@ -124,7 +125,7 @@ contract DeploymentTest is Test {
     }
 
     function testUnauthorizedUpgradeAndOperationalChangesRevert() public {
-        EEZ next = new EEZ(recovery);
+        EEZ next = new EEZ(recovery, deployCrossChainProxyImplementation());
         ProxyAdmin admin = _admin(address(eez));
         vm.prank(attacker);
         vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, attacker));
@@ -135,7 +136,7 @@ contract DeploymentTest is Test {
     }
 
     function testUpgradeScriptRejectsDifferentProxyCreationCodeHash() public {
-        EEZ next = new EEZ(recovery);
+        EEZ next = new EEZ(recovery, deployCrossChainProxyImplementation());
         UpgradeEEZ upgrade = new UpgradeEEZ();
         bytes32 originalImplementation = vm.load(address(eez), IMPLEMENTATION_SLOT);
         bytes32 differentHash = bytes32(uint256(eez.PROXY_INIT_CODE_HASH()) ^ 1);

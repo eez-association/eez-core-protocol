@@ -2,6 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {deployRollup} from "../../../../deployment/RollupDeployment.sol";
+import {deployCrossChainProxyImplementation} from "../../../../deployment/CrossChainProxyDeployment.sol";
 
 import {Script, console} from "forge-std/Script.sol";
 import {EEZ} from "../../../../src/EEZ.sol";
@@ -28,7 +29,7 @@ contract DeployEEZL1 is Script {
         vm.startBroadcast();
 
         AcceptAllProofSystem ps = new AcceptAllProofSystem();
-        EEZ rollups = new EEZ(msg.sender);
+        EEZ rollups = new EEZ(msg.sender, deployCrossChainProxyImplementation());
 
         // Create the L2 manager and use the ID assigned by the registry.
         address[] memory psList2 = new address[](1);
@@ -53,7 +54,8 @@ contract DeployEEZL1 is Script {
 contract DeployManagerL2 is Script {
     function run(uint64 rollupId, address systemAddress, address recoveryAddress) external {
         vm.startBroadcast();
-        EEZL2 manager = new EEZL2(rollupId, systemAddress, false, recoveryAddress);
+        EEZL2 manager =
+            new EEZL2(rollupId, systemAddress, false, recoveryAddress, deployCrossChainProxyImplementation());
         console.log("MANAGER_L2=%s", address(manager));
         vm.stopBroadcast();
     }

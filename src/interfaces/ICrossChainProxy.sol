@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.34;
+pragma solidity 0.8.39;
 
 /// @notice Manager forwarding ABI, dispatched by the proxy's payable fallback.
 interface ICrossChainProxy {

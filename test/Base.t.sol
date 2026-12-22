@@ -2,6 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {deployRollup} from "../deployment/RollupDeployment.sol";
+import {deployCrossChainProxyImplementation} from "../deployment/CrossChainProxyDeployment.sol";
 
 import {Test, Vm} from "forge-std/Test.sol";
 import {EEZ, ProofSystemBatchPerVerificationEntries, RollupIdWithProofSystems} from "../src/EEZ.sol";
@@ -64,7 +65,7 @@ abstract contract Base is Test, TestHashes {
 
     /// @dev Override to run the same execution scenarios through a different deployment shape.
     function _deployEEZ(address recovery) internal virtual returns (EEZ) {
-        return new EEZ(recovery);
+        return new EEZ(recovery, deployCrossChainProxyImplementation());
     }
 
     // ──────────────────────────────────────────────

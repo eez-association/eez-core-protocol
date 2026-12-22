@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.34;
+pragma solidity 0.8.39;
 
 import {ICrossChainProxy} from "../interfaces/ICrossChainProxy.sol";
 import {
@@ -188,7 +188,16 @@ contract EEZL2 is EEZBase {
     /// @param _useGasLeft Whether outgoing call hashes fold the observed `gasleft()` (true) or a
     ///        fixed 0 (false — gas-independent keying)
     /// @param _recoveryAddress Nonzero recipient of ether swept from proxies at construction
-    constructor(uint64 _rollupId, address _systemAddress, bool _useGasLeft, address _recoveryAddress) {
+    /// @param _crossChainProxyImplementation Deployed `CrossChainProxy` contract
+    constructor(
+        uint64 _rollupId,
+        address _systemAddress,
+        bool _useGasLeft,
+        address _recoveryAddress,
+        address _crossChainProxyImplementation
+    )
+        EEZBase(_crossChainProxyImplementation)
+    {
         if (_rollupId == 0) revert InvalidRollupId();
         if (_recoveryAddress == address(0)) revert InvalidRecoveryAddress();
         RECOVERY_ADDRESS = _recoveryAddress;

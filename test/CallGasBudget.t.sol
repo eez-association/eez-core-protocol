@@ -2,6 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {Test} from "forge-std/Test.sol";
+import {deployCrossChainProxyImplementation} from "../deployment/CrossChainProxyDeployment.sol";
 import {Base} from "./Base.t.sol";
 import {TestHashes} from "./TestHashes.sol";
 import {EEZ} from "../src/EEZ.sol";
@@ -12,7 +13,7 @@ import {CrossChainCall} from "../src/interfaces/IEEZL2.sol";
 import {ExecutionEntry, L2ToL1Call, StaticExecutionEntry, ExpectedRootPerRollup} from "../src/interfaces/IEEZ.sol";
 
 contract CallGasBudgetHarness is EEZL2 {
-    constructor() EEZL2(2, address(0x1234), false, address(0x1234)) {}
+    constructor() EEZL2(2, address(0x1234), false, address(0x1234), deployCrossChainProxyImplementation()) {}
 
     function probe(
         address proxy,
@@ -255,7 +256,7 @@ contract CallGasBudgetTest is Test, TestHashes {
 }
 
 contract L1PreflightProbe is EEZ {
-    constructor() EEZ(address(0xCAFE)) {}
+    constructor() EEZ(address(0xCAFE), deployCrossChainProxyImplementation()) {}
 
     function accepts(uint64 cap) external view returns (bool) {
         return _hasEnoughCallGas(cap, 128, 1 ether);

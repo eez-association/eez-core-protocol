@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {deployCrossChainProxyImplementation} from "../deployment/CrossChainProxyDeployment.sol";
 import {BaseL2} from "./BaseL2.t.sol";
 import {EEZL2} from "../src/L2/EEZL2.sol";
 import {EEZBase} from "../src/base/EEZBase.sol";
@@ -12,7 +13,12 @@ import {
 } from "../src/interfaces/IEEZL2.sol";
 
 contract EEZL2TableStorageHarness is EEZL2 {
-    constructor(uint64 rollupId, address system) EEZL2(rollupId, system, false, system) {}
+    constructor(
+        uint64 rollupId,
+        address system
+    )
+        EEZL2(rollupId, system, false, system, deployCrossChainProxyImplementation())
+    {}
 
     function storedEntryHash(uint256 index) external view returns (bytes32) {
         return keccak256(abi.encode(entries[index]));

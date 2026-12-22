@@ -2,6 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {deployRollup} from "../deployment/RollupDeployment.sol";
+import {deployCrossChainProxyImplementation} from "../deployment/CrossChainProxyDeployment.sol";
 
 import {Test} from "forge-std/Test.sol";
 import {
@@ -58,7 +59,7 @@ abstract contract IntegrationBase is Test {
 
     function setUp() public virtual {
         // ── L1 infrastructure: use the production transparent proxy for all dual-manager scenarios. ──
-        EEZ implementation = new EEZ(makeAddr("recovery"));
+        EEZ implementation = new EEZ(makeAddr("recovery"), deployCrossChainProxyImplementation());
         rollups = EEZ(address(new EEZProxy(address(implementation), makeAddr("EEZ upgrade owner"))));
         ps = new MockProofSystem();
 
@@ -75,7 +76,8 @@ abstract contract IntegrationBase is Test {
         }
 
         // ── L2 infrastructure ──
-        managerL2 = new EEZL2(L2_ROLLUP_ID, SYSTEM_ADDRESS, false, SYSTEM_ADDRESS);
+        managerL2 =
+            new EEZL2(L2_ROLLUP_ID, SYSTEM_ADDRESS, false, SYSTEM_ADDRESS, deployCrossChainProxyImplementation());
     }
 
     /// @notice Reads `rollups[rollupId].root`.

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.34;
+pragma solidity 0.8.39;
 
 import {Test} from "forge-std/Test.sol";
+import {deployCrossChainProxyImplementation} from "../../../deployment/CrossChainProxyDeployment.sol";
 import {EEZL2} from "../../../src/L2/EEZL2.sol";
 import {EEZToken} from "../../../src/periphery/defiMock/EEZToken.sol";
 import {EEZWrappedNative} from "../../../src/periphery/defiMock/EEZWrappedNative.sol";
@@ -21,7 +22,7 @@ contract MiniUniswapNativeTest is Test {
     address internal alice = makeAddr("alice");
 
     function setUp() public {
-        EEZL2 manager = new EEZL2(1, address(this), false, address(this));
+        EEZL2 manager = new EEZL2(1, address(this), false, address(this), deployCrossChainProxyImplementation());
         token = new EEZToken(address(manager), "Token", "TOK", address(this), 10_000 ether);
         wrappedNative = new EEZWrappedNative(address(manager));
         MiniUniswapFactory factory = new MiniUniswapFactory();

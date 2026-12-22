@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.34;
+pragma solidity 0.8.39;
 
 import {ExecutionEntry, StaticExecutionEntryL2} from "../../src/interfaces/IEEZL2.sol";
 import {EEZL2RecoveryTest} from "../EEZL2Recovery.t.sol";
-import {DeploymentBase} from "../../deployment/Deploy.s.sol";
+import {deployCrossChainProxyImplementation} from "../../deployment/CrossChainProxyDeployment.sol";
+import {DeployL2} from "../../deployment/DeployL2.s.sol";
 import {UpgradeEEZL2} from "../../deployment/Upgrade.s.sol";
 import {EEZL2} from "../../src/L2/EEZL2.sol";
 import {ProxyAdmin} from "@openzeppelin/contracts/proxy/transparent/ProxyAdmin.sol";
 import {ITransparentUpgradeableProxy} from "@openzeppelin/contracts/proxy/transparent/TransparentUpgradeableProxy.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 
-contract L2DeploymentHarness is DeploymentBase {
+contract L2DeploymentHarness is DeployL2 {
     function deploy(uint64 id, address system, bool gasMode, address recovery, address owner) external returns (EEZL2) {
         return _deployL2(id, system, gasMode, recovery, owner);
     }
@@ -29,7 +30,7 @@ contract EEZL2ProxyTest is EEZL2RecoveryTest {
         address remoteProxy = manager.createCrossChainProxy(REMOTE, MAINNET);
         _loadSingle(_buildNoCalls(bytes32(uint256(1)), ""));
         uint256 loadedBlock = manager.lastLoadBlock();
-        EEZL2 next = new EEZL2(TEST_ROLLUP_ID, SYSTEM_ADDRESS, false, RECOVERY);
+        EEZL2 next = new EEZL2(TEST_ROLLUP_ID, SYSTEM_ADDRESS, false, RECOVERY, deployCrossChainProxyImplementation());
         ProxyAdmin admin = ProxyAdmin(address(uint160(uint256(vm.load(address(manager), ADMIN_SLOT)))));
         assertEq(admin.owner(), upgradeOwner);
         vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(this)));
@@ -49,7 +50,7 @@ contract EEZL2ProxyTest is EEZL2RecoveryTest {
     }
 
     function testUpgradeScriptRejectsChangedSystemAddress() public {
-        EEZL2 next = new EEZL2(TEST_ROLLUP_ID, address(0x1234), false, RECOVERY);
+        EEZL2 next = new EEZL2(TEST_ROLLUP_ID, address(0x1234), false, RECOVERY, deployCrossChainProxyImplementation());
         UpgradeEEZL2 upgrade = new UpgradeEEZL2();
         vm.expectRevert(bytes("System address mismatch"));
         upgrade.run(address(manager), address(next), "");

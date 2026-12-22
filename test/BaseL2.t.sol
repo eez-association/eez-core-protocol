@@ -2,6 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {Test} from "forge-std/Test.sol";
+import {deployCrossChainProxyImplementation} from "../deployment/CrossChainProxyDeployment.sol";
 import {EEZL2} from "../src/L2/EEZL2.sol";
 import {
     ExecutionEntry,
@@ -30,7 +31,8 @@ abstract contract BaseL2 is Test, TestHashes {
     address internal constant SYSTEM_ADDRESS = address(0xFFfFfFffFFfffFFfFFfFFFFFffFFFffffFfFFFfF);
 
     function setUp() public virtual {
-        manager = new EEZL2(TEST_ROLLUP_ID, SYSTEM_ADDRESS, false, SYSTEM_ADDRESS);
+        manager =
+            new EEZL2(TEST_ROLLUP_ID, SYSTEM_ADDRESS, false, SYSTEM_ADDRESS, deployCrossChainProxyImplementation());
     }
 
     // ──────────────────────────────────────────────

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.34;
+pragma solidity 0.8.39;
 
 /// @title IEEZRegistry
 /// @notice Minimal registry interface used by the per-rollup manager.

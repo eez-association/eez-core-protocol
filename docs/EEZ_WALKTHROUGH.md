@@ -244,7 +244,7 @@ A missing nested mutable row has a specific application-visible outcome: `_consu
 
 ### Static reads
 
-A bounded self-call that attempts `TSTORE` detects static context and routes reads to `staticCrossChainCall`. The proxy reads `STATIC_CHECK_GAS` from its EEZ contract on each cross-chain routing call; the current cap is 1,000 and an implementation upgrade can change it.
+A bounded call that attempts `TSTORE` detects static context and routes reads to `staticCrossChainCall`. The cap is the `CrossChainProxy` constant `STATIC_CHECK_GAS` (1,000).
 
 Top-level static reads use a separate pool. L1 matches call identity, destination, and live root pins; L2 matches identity and `expectedEntryIndex == entryIndex`. Both top-level paths require tables from the current local block. Nested reads use the active entry's expected-call table. Static callbacks require predeployed proxies, zero value, static mode, and no rollback span. Their result hash is a separate untagged accumulator, starting at zero.
 
@@ -302,7 +302,9 @@ There is no API to hand an existing rollup ID to another rollup contract, but a 
 
 ### Upgrades and proxy address continuity
 
-Cross-chain proxy addresses are deterministic through CREATE2. Proxy addresses depend on the EEZ (or EEZL2) address and the proxy creation bytecode pinned in `CrossChainProxyBytecode`. Changing the init-code hash during an upgrade changes predicted addresses: with unchanged authorization storage, existing proxies remain authorized, while `getOrCreateCrossChainProxy` can deploy another proxy for the same remote pair at its new address. Existing balances, approvals, and application authentication therefore depend on preserving address continuity. The [upgrade scripts](../deployment/README.md#upgrades) check the init-code hash. Deployments must pin their actual artifacts and check compatibility across upgrades. Proxies also expose their own local code and balance to introspection. See [Core §B.3](CORE_PROTOCOL_SPEC.md#b3-crosschainproxysol) and [Caveats](CAVEATS.md).
+Cross-chain proxies are beacon proxies: each call reads its implementation from EEZ (or EEZL2), so an EEZ upgrade that sets a new `CrossChainProxy` address changes the behavior of every proxy at once without moving their addresses.
+
+Cross-chain proxy addresses are deterministic through CREATE2. Proxy addresses depend on the EEZ (or EEZL2) address and the proxy creation bytecode pinned in `EEZCrossChainBeaconProxyBytecode`. Changing the init-code hash during an upgrade changes predicted addresses: with unchanged authorization storage, existing proxies remain authorized, while `getOrCreateCrossChainProxy` can deploy another proxy for the same remote pair at its new address. Existing balances, approvals, and application authentication therefore depend on preserving address continuity. The [upgrade scripts](../deployment/README.md#upgrades) check the init-code hash. Deployments must pin their actual artifacts and check compatibility across upgrades. Proxies also expose their own local code and balance to introspection. See [Core §B.3](CORE_PROTOCOL_SPEC.md#b3-crosschainproxysol) and [Caveats](CAVEATS.md).
 
 The [upgrade scripts](../deployment/Upgrade.s.sol) check configured immutable values and the EEZ/EEZL2 proxy init-code hashes where applicable, but do not validate storage layouts. These are script checks: a ProxyAdmin owner can call `upgradeAndCall` directly without them. Review each authority, replacement implementation, migration, and address-continuity requirement; the Rollup's owner, keys, threshold, and registered ID are persistent state rather than implementation immutables.
 

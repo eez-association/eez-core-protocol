@@ -2,6 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {Vm} from "forge-std/Test.sol";
+import {deployCrossChainProxyImplementation} from "../deployment/CrossChainProxyDeployment.sol";
 import {EEZL2} from "../src/L2/EEZL2.sol";
 import {EEZBase} from "../src/base/EEZBase.sol";
 import {CrossChainProxy} from "../src/base/CrossChainProxy.sol";
@@ -59,8 +60,9 @@ contract EEZL2Test is BaseL2 {
     }
 
     function test_Constructor_RejectsMainnetId() public {
+        address proxyImplementation = deployCrossChainProxyImplementation();
         vm.expectRevert(EEZL2.InvalidRollupId.selector);
-        new EEZL2(0, SYSTEM_ADDRESS, false, SYSTEM_ADDRESS);
+        new EEZL2(0, SYSTEM_ADDRESS, false, SYSTEM_ADDRESS, proxyImplementation);
     }
 
     function test_Constructor_SetsSystemAddress() public view {

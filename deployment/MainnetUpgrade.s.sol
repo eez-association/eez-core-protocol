@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.34;
+pragma solidity 0.8.39;
 
 import {Script, console} from "forge-std/Script.sol";
 import {ProxyAdmin} from "@openzeppelin/contracts/proxy/transparent/ProxyAdmin.sol";
 import {ITransparentUpgradeableProxy} from "@openzeppelin/contracts/proxy/transparent/TransparentUpgradeableProxy.sol";
+import {deployCrossChainProxyImplementation} from "./CrossChainProxyDeployment.sol";
 import {EEZ} from "../src/EEZ.sol";
 import {EEZL2} from "../src/L2/EEZL2.sol";
 
@@ -70,12 +71,16 @@ contract MainnetUpgrade is Script {
 
         address next;
         if (block.chainid == 1) {
-            next = address(new EEZ(EEZ(manager).RECOVERY_ADDRESS()));
+            next = address(new EEZ(EEZ(manager).RECOVERY_ADDRESS(), deployCrossChainProxyImplementation()));
         } else {
             EEZL2 current = EEZL2(manager);
             next = address(
                 new EEZL2(
-                    current.ROLLUP_ID(), current.SYSTEM_ADDRESS(), current.USE_GAS_LEFT(), current.RECOVERY_ADDRESS()
+                    current.ROLLUP_ID(),
+                    current.SYSTEM_ADDRESS(),
+                    current.USE_GAS_LEFT(),
+                    current.RECOVERY_ADDRESS(),
+                    deployCrossChainProxyImplementation()
                 )
             );
         }

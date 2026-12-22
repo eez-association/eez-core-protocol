@@ -56,6 +56,6 @@ The node and circuit must define the opening balance, new funding, incoming payo
 
 ## Deployment and proof domains
 
-- **Proxy addresses.** Proxies are deployed with CREATE2 by EEZ (or EEZL2) from the creation code pinned in `CrossChainProxyBytecode` (the `v0.1.0-rc.3` build). Editing `CrossChainProxy.sol` does not move proxy addresses; changing the pinned bytes does. Keep addresses stable across upgrades, since balances, approvals and authentication depend on them.
+- **Proxy addresses.** Proxies are deployed with CREATE2 by EEZ (or EEZL2) from the `EEZCrossChainBeaconProxy` creation code pinned in `EEZCrossChainBeaconProxyBytecode`. Upgrading their shared implementation (`CrossChainProxy.sol`) does not move proxy addresses; changing the pinned bytes does. A new implementation can change the proxies' gas use, and so the gas folded into hashes when `USE_GAS_LEFT` is enabled. Keep addresses stable across upgrades, since balances, approvals and authentication depend on them.
 - **Initialization.** Reference Rollup sets its owner, threshold and keys in `initialize`; its constructor sets the immutable EEZ address and disables initializing the implementation. The ECDSA verifier sets its owner and signer in its constructor. Immutables can work behind delegatecall; check each concrete deployment.
 - **Proof domain.** Proof public inputs do not bind the chain ID, registry or protocol version, so separating deployments and freshness rules are external obligations.

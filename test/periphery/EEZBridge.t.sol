@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.34;
+pragma solidity 0.8.39;
 
 import {Test} from "forge-std/Test.sol";
+import {deployCrossChainProxyImplementation} from "../../deployment/CrossChainProxyDeployment.sol";
 import {EEZL2} from "../../src/L2/EEZL2.sol";
 import {IEEZ} from "../../src/interfaces/IEEZ.sol";
 import {Bridge} from "../../src/periphery/Bridge.sol";
@@ -20,7 +21,7 @@ contract EEZBridgeTest is Test {
     address bridgeProxy;
 
     function setUp() public {
-        manager = new EEZL2(1, address(this), false, address(this));
+        manager = new EEZL2(1, address(this), false, address(this), deployCrossChainProxyImplementation());
         bridge = new EEZBridge(address(manager), 1, address(this));
         bridge.setCanonicalBridgeAddress(counterpart);
         bridge.setAcceptedSourceRollupId(0);

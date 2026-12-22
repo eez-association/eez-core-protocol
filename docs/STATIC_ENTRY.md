@@ -42,10 +42,10 @@ This document complements `EXECUTION_ENTRY_SPEC.md` (how `ExecutionEntry`s are b
 ## 1. Routing: how a read reaches `staticCrossChainCall`
 
 A contract performs a cross-chain read by STATICCALLing the counterparty's `CrossChainProxy`.
-The proxy detects the static frame itself (`CrossChainProxy._fallback`): it self-calls
-`staticCheck()`, which attempts a transient store — `tstore` reverts inside a STATICCALL, so a
-failed self-call selects static routing. The probe uses EEZ's
-`STATIC_CHECK_GAS` cap (currently 1,000); insufficient probe gas can also make it fail.
+The proxy detects the static frame itself (`CrossChainProxy._fallback`): it calls `staticCheck()`
+on the implementation contract, which attempts a transient store — `tstore` reverts inside a
+STATICCALL, so a failed call selects static routing. The probe is capped at
+`STATIC_CHECK_GAS` (1,000); insufficient probe gas can also make it fail.
 The proxy then routes to EEZ's
 `staticCrossChainCall(msg.sender, msg.data)` via STATICCALL (a normal frame routes to
 `executeCrossChainCall` instead).

@@ -28,7 +28,8 @@ forge fmt            # Format code
 - **rollupContract/Rollup.sol** + **interfaces/IRollup.sol** (`IRollupContract`): Per-rollup policy manager. The reference Rollup binds its EEZ address in the constructor and initializes proxy ownership, proof systems, vkeys and threshold through `initialize`. Registration requires the current owner. Each batch queries `checkProofSystemsAndGetVkeys` and `getCustomData`; the registered manager can call `EEZ.setRoot` under the registry's execution and block guards.
 - **interfaces/IProofSystem.sol**: `verify(bytes proof, bytes32 publicInputsHash) returns (bool)` — proof verifier interface.
 - **interfaces/IMetaCrossChainReceiver.sol**: The callback lets the poster consume immediate entries during `postAndVerifyBatch`; the poster must have code when the hook is required.
-- **base/CrossChainProxy.sol**: CREATE2 proxy for each remote address/rollup pair. Routes application calls to the local manager and manager-authorized calls to local targets.
+- **proxy/EEZCrossChainBeaconProxy.sol**: OZ `BeaconProxy` deployed via CREATE2 for each remote address/rollup pair. The deploying EEZ (or EEZL2) is the beacon: each call reads `getCrossChainProxyImplementation()` from it, so upgrading EEZ upgrades all proxies.
+- **base/CrossChainProxy.sol**: Shared implementation of those proxies, compiled for Osaka. Routes application calls to EEZ and EEZ-authorized calls to local targets. Reads the EEZ address from the proxy's ERC-1967 beacon slot.
 
 ### Naming conventions
 
@@ -198,7 +199,7 @@ With `useGasLeft = true`, simulation and execution must agree on gas at the samp
 
 ### Key Functions (L2 — EEZL2)
 
-Constructor: `EEZL2(uint64 rollupId, address systemAddress, bool useGasLeft, address recoveryAddress)`. Rollup ID and recovery address must be nonzero. The trusted system caller loads tables and receives outgoing value; `RECOVERY_ADDRESS` receives prefunded-proxy sweeps. `USE_GAS_LEFT` selects observed-gas or zero-gas outgoing identity.
+Constructor: `EEZL2(uint64 rollupId, address systemAddress, bool useGasLeft, address recoveryAddress, address crossChainProxyImplementation)`. Rollup ID and recovery address must be nonzero; the proxy implementation must have code (as in `EEZ(recoveryAddress, crossChainProxyImplementation)`). The trusted system caller loads tables and receives outgoing value; `RECOVERY_ADDRESS` receives prefunded-proxy sweeps. `USE_GAS_LEFT` selects observed-gas or zero-gas outgoing identity.
 
 1. **loadExecutionTable(entries, staticEntries)** — system-only, payable (`msg.value` adds pooled system funding; unused balance survives replacement and aggregate reconciliation is an external obligation). Resets `entriesLength`, `staticEntriesLength` and `entryIndex`, overwrites the active prefixes of reusable mappings, and sets `lastLoadBlock`. Retained rows beyond the active lengths are never searched. `RECOVERY_ADDRESS` receives prefunded-proxy sweeps independently of outgoing value sent to `SYSTEM_ADDRESS`. Entries are only consumable in the same block (`ExecutionNotInCurrentBlock`).
 2. **executeIncomingCrossChainCall(entries, staticEntries)** — system-only, payable (`msg.value` adds pooled system funding; node/circuit accounting must cover actual incoming transfers and residual inventory). Atomically replaces the table and drives `entries[0]` through the call processor; `entries[0].incomingCalls[0]` is the inbound call itself (non-empty enforced) and its hash — folding its own `gas` — must equal `entries[0].proxyEntryHash`.
@@ -258,7 +259,7 @@ bytecodeHash  = PROXY_INIT_CODE_HASH  // keccak256(PROXY_INIT_CODE_PROVIDER_CONT
 proxyAddress  = address(uint160(uint256(keccak256(0xff || manager || salt || bytecodeHash))))
 ```
 
-Each manager implementation deploys a `CrossChainProxyBytecode` provider in the shared base constructor and stores its address as the immutable `PROXY_INIT_CODE_PROVIDER_CONTRACT`. Creation reads the pinned init code from that provider, then executes CREATE2 in the manager context. The provider returns the fixed `v0.1.0-rc.3` bytes; rebuilding `CrossChainProxy.sol` does not update them.
+Each manager implementation deploys a `EEZCrossChainBeaconProxyBytecode` provider in the shared base constructor and stores its address as the immutable `PROXY_INIT_CODE_PROVIDER_CONTRACT`. Creation reads the pinned init code from that provider, then executes CREATE2 in the manager context. The provider returns the fixed `EEZCrossChainBeaconProxy` init code; rebuilding does not update it, and changing the `CrossChainProxy` implementation does not move proxy addresses.
 
 `computeCrossChainProxyAddress(originalAddress, originalRollupId)` takes two parameters — no `domain` / `block.chainid` in the salt.
 
