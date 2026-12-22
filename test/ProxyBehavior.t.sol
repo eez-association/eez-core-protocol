@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {Test} from "forge-std/Test.sol";
+import {Test, Vm} from "forge-std/Test.sol";
 import {EEZ} from "../src/EEZ.sol";
 import {EEZL2} from "../src/L2/EEZL2.sol";
 import {EEZBase} from "../src/base/EEZBase.sol";
 import {CrossChainProxyBytecode} from "../src/base/CrossChainProxyBytecode.sol";
 import {IEEZ} from "../src/interfaces/IEEZ.sol";
-import {CrossChainProxy} from "../src/base/CrossChainProxy.sol";
 import {ICrossChainProxy} from "../src/interfaces/ICrossChainProxy.sol";
+
+/// @dev Compiled CrossChainProxy init code. Loaded from the artifact because the proxy targets a
+///      different EVM version than EEZ, so one file cannot import both.
+function proxyInitCode() view returns (bytes memory) {
+    return Vm(address(uint160(uint256(keccak256("hevm cheat code"))))).getCode("CrossChainProxy.sol:CrossChainProxy");
+}
 
 contract GasBurningRecovery {
     receive() external payable {
@@ -39,8 +44,12 @@ contract ProxyManagerHarness {
         RECOVERY_ADDRESS = recovery;
     }
 
-    function deploy(bytes32 salt) external returns (address) {
-        return address(new CrossChainProxy{salt: salt}());
+    function deploy(bytes32 salt) external returns (address proxy) {
+        bytes memory initCode = proxyInitCode();
+        assembly {
+            proxy := create2(0, add(initCode, 0x20), mload(initCode), salt)
+        }
+        require(proxy != address(0), "proxy deployment failed");
     }
 
     function executeCrossChainCall(address source, bytes calldata data) external payable returns (bytes memory) {
@@ -50,8 +59,8 @@ contract ProxyManagerHarness {
         return bytes("forwarded");
     }
 
-    function callSelf(CrossChainProxy proxy) external {
-        ICrossChainProxy(address(proxy)).executeOnBehalf(address(proxy), 0, abi.encodeWithSignature("staticCheck()"));
+    function callSelf(address proxy) external {
+        ICrossChainProxy(proxy).executeOnBehalf(proxy, 0, abi.encodeWithSignature("staticCheck()"));
     }
 
     function staticCrossChainCall(address, bytes calldata data) external pure returns (bytes memory) {
@@ -121,15 +130,15 @@ contract ProxyBehaviorTest is Test {
 
     function test_ManagerDirectedSelfCallUsesLocalDetector() public {
         ProxyManagerHarness manager = new ProxyManagerHarness(address(0xCAFE));
-        CrossChainProxy proxy = CrossChainProxy(payable(manager.deploy(0)));
+        address proxy = manager.deploy(0);
         manager.callSelf(proxy);
         assertEq(manager.observedSource(), address(0));
-        vm.prank(address(proxy));
-        (bool ok, bytes memory result) = address(proxy).call{gas: 1000}(abi.encodeWithSelector(STATIC_CHECK_SELECTOR));
+        vm.prank(proxy);
+        (bool ok, bytes memory result) = proxy.call{gas: 1000}(abi.encodeWithSelector(STATIC_CHECK_SELECTOR));
         assertTrue(ok, "mutable detector fits the probe gas budget");
         assertEq(result.length, 0);
-        vm.prank(address(proxy));
-        (ok,) = address(proxy).staticcall{gas: 1000}(abi.encodeWithSelector(STATIC_CHECK_SELECTOR));
+        vm.prank(proxy);
+        (ok,) = proxy.staticcall{gas: 1000}(abi.encodeWithSelector(STATIC_CHECK_SELECTOR));
         assertFalse(ok);
     }
 
@@ -276,7 +285,7 @@ contract ProxyBehaviorTest is Test {
     function test_DeploymentCanSucceedAfterRecoveryExhaustsForwardedGas() public {
         GasBurningRecovery recovery = new GasBurningRecovery();
         ProxyManagerHarness manager = new ProxyManagerHarness(address(recovery));
-        bytes32 initHash = keccak256(type(CrossChainProxy).creationCode);
+        bytes32 initHash = keccak256(proxyInitCode());
         address predicted = address(
             uint160(uint256(keccak256(abi.encodePacked(bytes1(0xff), address(manager), bytes32(0), initHash))))
         );

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.34;
+pragma solidity 0.8.39;
 
 import {Test} from "forge-std/Test.sol";
 import {MainnetUpgrade} from "../../deployment/MainnetUpgrade.s.sol";

@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.34;
+pragma solidity 0.8.39;
 
 import {Script, console} from "forge-std/Script.sol";
 import {TransparentUpgradeableProxy} from "@openzeppelin/contracts/proxy/transparent/TransparentUpgradeableProxy.sol";
 import {EEZProxy} from "../src/proxy/EEZProxy.sol";
 import {EEZ} from "../src/EEZ.sol";
-import {EEZL2} from "../src/L2/EEZL2.sol";
 import {Rollup} from "../src/rollupContract/Rollup.sol";
 import {ECDSAProofSystem} from "../src/proofSystems/ECDSAProofSystem.sol";
 
@@ -46,26 +45,6 @@ abstract contract DeploymentBase is Script {
         console.log("ROLLUP_IMPLEMENTATION", address(implementation));
         console.log("ROLLUP_PROXY", address(rollup));
         console.log("ROLLUP_PROXY_ADMIN", _admin(address(rollup)));
-    }
-
-    function _deployL2(
-        uint64 rollupId,
-        address systemAddress,
-        bool useGasLeft,
-        address recoveryAddress,
-        address upgradeOwner
-    )
-        internal
-        returns (EEZL2 EEZContractL2)
-    {
-        require(rollupId != 0 && systemAddress != address(0), "Invalid L2 configuration");
-        require(recoveryAddress != address(0) && upgradeOwner != address(0), "Zero address");
-        EEZL2 implementation = new EEZL2(rollupId, systemAddress, useGasLeft, recoveryAddress);
-        EEZContractL2 = EEZL2(address(new EEZProxy(address(implementation), upgradeOwner)));
-        console.log("EEZ_L2_IMPLEMENTATION", address(implementation));
-        console.log("EEZ_L2_PROXY", address(EEZContractL2));
-        console.log("EEZ_L2_PROXY_ADMIN", _admin(address(EEZContractL2)));
-        console.log("L2_RECOVERY_ADDRESS", EEZContractL2.RECOVERY_ADDRESS());
     }
 
     function _admin(address proxy) internal view returns (address) {
@@ -156,23 +135,5 @@ contract DeployProofSystem is Script {
         proofSystem = new ECDSAProofSystem(owner, signer);
         vm.stopBroadcast();
         console.log("ECDSA_PROOF_SYSTEM", address(proofSystem));
-    }
-}
-
-/// @notice Run on the L2 RPC after registering the rollup on L1.
-contract DeployL2 is DeploymentBase {
-    function run(
-        uint64 rollupId,
-        address systemAddress,
-        bool useGasLeft,
-        address recoveryAddress,
-        address upgradeOwner
-    )
-        external
-        returns (EEZL2 EEZContractL2)
-    {
-        vm.startBroadcast();
-        EEZContractL2 = _deployL2(rollupId, systemAddress, useGasLeft, recoveryAddress, upgradeOwner);
-        vm.stopBroadcast();
     }
 }

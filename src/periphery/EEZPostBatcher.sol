@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.34;
+pragma solidity 0.8.39;
 
 import {EEZ} from "../EEZ.sol";
 import {ProofSystemBatchPerVerificationEntries, RollupUpdate} from "../interfaces/IEEZ.sol";

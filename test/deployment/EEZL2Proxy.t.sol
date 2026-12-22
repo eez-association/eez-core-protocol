@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.34;
+pragma solidity 0.8.39;
 
 import {ExecutionEntry, StaticExecutionEntryL2} from "../../src/interfaces/IEEZL2.sol";
 import {EEZL2RecoveryTest} from "../EEZL2Recovery.t.sol";
-import {DeploymentBase} from "../../deployment/Deploy.s.sol";
+import {DeployL2} from "../../deployment/DeployL2.s.sol";
 import {UpgradeEEZL2} from "../../deployment/Upgrade.s.sol";
 import {EEZL2} from "../../src/L2/EEZL2.sol";
 import {ProxyAdmin} from "@openzeppelin/contracts/proxy/transparent/ProxyAdmin.sol";
 import {ITransparentUpgradeableProxy} from "@openzeppelin/contracts/proxy/transparent/TransparentUpgradeableProxy.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 
-contract L2DeploymentHarness is DeploymentBase {
+contract L2DeploymentHarness is DeployL2 {
     function deploy(uint64 id, address system, bool gasMode, address recovery, address owner) external returns (EEZL2) {
         return _deployL2(id, system, gasMode, recovery, owner);
     }

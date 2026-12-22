@@ -28,7 +28,7 @@ forge script deployment/Deploy.s.sol:DeployL1 \
   "$PROOF_OWNER" "$PROOF_SIGNER" "$VKEY" "$INITIAL_ROOT"
 
 # L2: use the ROLLUP_ID printed by L1. EEZL2 is deployed behind a transparent upgradeable proxy.
-forge script deployment/Deploy.s.sol:DeployL2 \
+forge script deployment/DeployL2.s.sol:DeployL2 \
   --rpc-url "$L2_RPC" --private-key "$PRIVATE_KEY" --broadcast \
   --sig 'run(uint64,address,bool,address,address)' "$ROLLUP_ID" "$SYSTEM_ADDRESS" "$USE_GAS_LEFT" "$L2_RECOVERY_ADDRESS" "$L2_UPGRADE_OWNER"
 ```

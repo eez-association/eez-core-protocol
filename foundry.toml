@@ -2,14 +2,26 @@
 src = "src"
 out = "out"
 libs = ["lib"]
-solc = "0.8.34"
+solc = "0.8.39"
 optimizer = true
 # runs=1 optimizes for code size: EEZ sits near the EIP-170 limit (24,576) and does not fit at runs=200.
 optimizer_runs = 1
 via_ir = true
+# solc 0.8.39 only accepts evm_version = "amsterdam" in experimental mode.
+experimental = true
 # Keep proxy CREATE2 addresses independent of source metadata hashes.
-additional_compiler_profiles = [{ name = "proxy-no-metadata-hash", bytecode_hash = "None" }]
-compilation_restrictions = [{ paths = "src/base/CrossChainProxy.sol", bytecode_hash = "None" }]
+# L1-only contracts compile for Amsterdam (Glamsterdam L1); everything else uses the default evm_version.
+additional_compiler_profiles = [
+      { name = "proxy-no-metadata-hash", bytecode_hash = "None" },
+      { name = "l1-amsterdam", evm_version = "amsterdam" },
+]
+compilation_restrictions = [
+    { paths = "src/base/CrossChainProxy.sol", evm_version = "osaka", bytecode_hash = "None" },
+    { paths = "src/EEZ.sol", evm_version = "amsterdam" },
+    { paths = "src/rollupContract/Rollup.sol", evm_version = "amsterdam" },
+    { paths = "src/proofSystems/ECDSAProofSystem.sol", evm_version = "amsterdam" },
+    { paths = "src/periphery/EEZPostBatcher.sol", evm_version = "amsterdam" },
+]
 # Each top-level call of a test runs as its own transaction. Tests that need state to carry
 # between calls (transient values, warm slots) run their body through one `this.<body>()` call.
 isolate = true

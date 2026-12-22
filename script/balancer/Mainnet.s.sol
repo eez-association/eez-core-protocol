@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.34;
+pragma solidity 0.8.39;
 
 import {Script, console} from "forge-std/Script.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";

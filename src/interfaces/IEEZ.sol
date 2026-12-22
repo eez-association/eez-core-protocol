@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.34;
+pragma solidity 0.8.39;
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  IEEZ — the `IEEZ` interface + the structs the `EEZ` contract consumes: the

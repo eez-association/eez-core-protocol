@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.34;
+pragma solidity 0.8.39;
 
 /// @title CrossChainProxyBytecode
 /// @notice Official CrossChainProxy init code pinned to v0.1.0-rc.3.

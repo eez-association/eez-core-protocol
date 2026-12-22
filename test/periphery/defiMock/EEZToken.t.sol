@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.34;
+pragma solidity 0.8.39;
 import {Test} from "forge-std/Test.sol";
 import {EEZToken} from "../../../src/periphery/defiMock/EEZToken.sol";
 import {EEZWrappedNative} from "../../../src/periphery/defiMock/EEZWrappedNative.sol";

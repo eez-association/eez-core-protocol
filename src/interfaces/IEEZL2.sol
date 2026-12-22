@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.34;
+pragma solidity 0.8.39;
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  IEEZL2 — L2 (EEZL2) execution structs. The `IEEZ` interface itself (implemented

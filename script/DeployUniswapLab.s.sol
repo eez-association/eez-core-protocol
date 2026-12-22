@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.34;
+pragma solidity 0.8.39;
 
 import {Script} from "forge-std/Script.sol";
 import {EEZL2} from "../src/L2/EEZL2.sol";
