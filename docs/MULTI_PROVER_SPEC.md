@@ -25,7 +25,8 @@ accepted verifiers, verification keys and threshold.
 | `src/interfaces/IEEZ.sol` | Shared `ProxyInfo` + `IEEZ` interface, plus the L1 execution structs (`RollupUpdate`, `ExecutionEntry`, `StaticExecutionEntry`, `L2ToL1Call`, `ExpectedL1ToL2Call`, the batch structs, …) |
 | `src/interfaces/IEEZL2.sol` | L2 execution structs with self-relative directional names (`CrossChainCall`, `ExpectedOutgoingCrossChainCall`, `ExecutionEntry`, `StaticExecutionEntryL2`) — leaner than L1's (no `RollupUpdate` / `destinationRollupId` / `ExpectedRootPerRollup`) |
 | `src/interfaces/IMetaCrossChainReceiver.sol` | Callback fired on `postAndVerifyBatch`'s sender to drive the transient stream |
-| `src/base/CrossChainProxy.sol` | CREATE2-deployed proxy per (originalAddress, originalRollupId); immutable `EEZ` points at the deploying EEZ (or EEZL2) contract |
+| `src/proxy/EEZCrossChainBeaconProxy.sol` | CREATE2-deployed proxy per (originalAddress, originalRollupId); its beacon is the deploying EEZ (or EEZL2) contract |
+| `src/base/CrossChainProxy.sol` | Shared implementation all cross-chain proxies delegate to |
 | `src/base/ExpectedL1ToL2CallTransient.sol` | EIP-1153 transient-storage implementation for the expected reentrant-call table of the leading inline L2Tx entry currently executing; meta-hook and deferred entries use their stored tables |
 
 ## Multi-prover model

@@ -17,6 +17,7 @@ additional_compiler_profiles = [
 ]
 compilation_restrictions = [
     { paths = "src/base/CrossChainProxy.sol", evm_version = "osaka", bytecode_hash = "None" },
+    { paths = "src/proxy/EEZCrossChainBeaconProxy.sol", evm_version = "osaka", bytecode_hash = "None" },
     { paths = "src/EEZ.sol", evm_version = "amsterdam" },
     { paths = "src/rollupContract/Rollup.sol", evm_version = "amsterdam" },
     { paths = "src/proofSystems/ECDSAProofSystem.sol", evm_version = "amsterdam" },

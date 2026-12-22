@@ -10,8 +10,6 @@ Call patterns the tables cannot express are listed in [call-pattern limits](CALL
 
 - **Sending ETH to a proxy with `.transfer()` or `.send()` fails.** Every call to a proxy, including a plain ETH transfer, is handled as a cross-chain call, which needs far more than the 2,300 gas these functions forward. For example, WETH9's `withdraw` pays the caller with `.transfer()`, so withdrawing WETH through a proxy reverts.
 
-- **A proxy calling itself with `staticCheck()`** runs the proxy's internal static-context check instead of making a cross-chain call.
-
 - **ETH sent to a proxy address before deployment is recovered at most once.** On deployment the proxy tries once, with at most 100k gas, to send that ETH to the recovery address. A failure is ignored so it cannot block deployment, and the ETH then stays in the proxy permanently.
 
 ## Reading proxy call results

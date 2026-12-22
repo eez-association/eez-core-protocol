@@ -2,6 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {deployRollup} from "../../deployment/RollupDeployment.sol";
+import {deployCrossChainProxyImplementation} from "../../deployment/CrossChainProxyDeployment.sol";
 
 import {Test} from "forge-std/Test.sol";
 import {
@@ -76,7 +77,8 @@ abstract contract BlobScenarioBase is Test {
 
     /// @notice Deploys the L1 registry and `numL2s` L2 managers; L2 chain ids are 1..numL2s.
     function _setUpChains(uint64 numL2s) internal {
-        rollups = new EEZ(makeAddr("recovery"));
+        address proxyImplementation = deployCrossChainProxyImplementation();
+        rollups = new EEZ(makeAddr("recovery"), proxyImplementation);
         ps = new MockProofSystem();
         for (uint64 i = 1; i <= numL2s; i++) {
             address[] memory psList = new address[](1);
@@ -91,7 +93,7 @@ abstract contract BlobScenarioBase is Test {
             uint64 rid = rollups.registerRollup(address(manager), genesisRoot);
             require(rid == i, "chain id / rollup id mismatch");
             rollupManagers[i] = manager;
-            managers[i] = new EEZL2(i, SYSTEM_ADDRESS, false, SYSTEM_ADDRESS);
+            managers[i] = new EEZL2(i, SYSTEM_ADDRESS, false, SYSTEM_ADDRESS, proxyImplementation);
         }
         l2ChainCount = numL2s;
         vm.deal(SYSTEM_ADDRESS, 1_000_000 ether);

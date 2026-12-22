@@ -4,14 +4,21 @@ Run from the repository root. Set the variables below; use **proxy addresses** i
 `PRIVATE_KEY` must belong to the Rollup owner for registration, or the relevant ProxyAdmin
 owner for upgrades. Remove `--broadcast` to simulate. Receipts: `broadcast/`.
 
+## Cross-chain proxy implementation
+
+All cross-chain proxies delegate to one `CrossChainProxy` contract, whose address is an immutable of
+the EEZ and EEZL2 implementations. The deployment scripts deploy it first and print
+`CROSS_CHAIN_PROXY_IMPLEMENTATION` / `L2_CROSS_CHAIN_PROXY_IMPLEMENTATION`. To upgrade every proxy,
+deploy a new `CrossChainProxy`, pass it to a new EEZ or EEZL2 implementation, and upgrade to that.
+
 ## Cross-chain proxy bytecode
 
-Each EEZ and EEZL2 implementation deploys its own `CrossChainProxyBytecode` provider.
+Each EEZ and EEZL2 implementation deploys its own `EEZCrossChainBeaconProxyBytecode` provider.
 The manager executes CREATE2 and remains the deployer and authorized caller through upgrades.
 The provider address and init-code hash are immutable and require no deployment arguments or storage slots.
 
-The provider pins the `v0.1.0-rc.3` init code, including metadata, independently of local builds.
-Switching from the source build changes the hash and predicted addresses. Upgrade scripts reject
+The provider pins the `EEZCrossChainBeaconProxy` init code independently of local builds.
+Changing the pinned bytes changes the hash and predicted addresses. Upgrade scripts reject
 a hash mismatch. Use the manager’s `PROXY_INIT_CODE_HASH` for address prediction.
 
 ## Full deployment
@@ -147,9 +154,13 @@ the respective ProxyAdmin owner's key. `0x` means no migration call; do not rein
 The scripts check unchanged recovery/EEZ addresses and EEZ's cross-chain proxy bytecode
 hash. They do not validate storage layouts.
 
+Pass the current `getCrossChainProxyImplementation()` as `CROSS_CHAIN_PROXY_IMPLEMENTATION`, or a newly
+deployed `CrossChainProxy` to upgrade the proxies too.
+
 ```bash
 forge create src/EEZ.sol:EEZ \
-  --rpc-url "$L1_RPC" --private-key "$PRIVATE_KEY" --broadcast --constructor-args "$RECOVERY_ADDRESS"
+  --rpc-url "$L1_RPC" --private-key "$PRIVATE_KEY" --broadcast \
+  --constructor-args "$RECOVERY_ADDRESS" "$CROSS_CHAIN_PROXY_IMPLEMENTATION"
 forge create src/rollupContract/Rollup.sol:Rollup \
   --rpc-url "$L1_RPC" --private-key "$PRIVATE_KEY" --broadcast --constructor-args "$EEZ_PROXY"
 
@@ -166,7 +177,7 @@ For L2, deploy the replacement with the same immutable configuration, then run a
 ```bash
 forge create src/L2/EEZL2.sol:EEZL2 \
   --rpc-url "$L2_RPC" --private-key "$PRIVATE_KEY" --broadcast \
-  --constructor-args "$ROLLUP_ID" "$SYSTEM_ADDRESS" "$USE_GAS_LEFT" "$L2_RECOVERY_ADDRESS"
+  --constructor-args "$ROLLUP_ID" "$SYSTEM_ADDRESS" "$USE_GAS_LEFT" "$L2_RECOVERY_ADDRESS" "$L2_CROSS_CHAIN_PROXY_IMPLEMENTATION"
 forge script deployment/Upgrade.s.sol:UpgradeEEZL2 \
   --rpc-url "$L2_RPC" --private-key "$PRIVATE_KEY" --broadcast \
   --sig 'run(address,address,bytes)' "$EEZ_L2_PROXY" "$NEW_EEZ_L2_IMPLEMENTATION" 0x

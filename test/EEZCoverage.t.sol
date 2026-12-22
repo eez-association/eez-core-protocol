@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {deployCrossChainProxyImplementation} from "../deployment/CrossChainProxyDeployment.sol";
 import {Base} from "./Base.t.sol";
 import {EEZ, ProofSystemBatchPerVerificationEntries, RollupIdWithProofSystems} from "../src/EEZ.sol";
 import {IRollupContract} from "../src/interfaces/IRollup.sol";
@@ -203,8 +204,9 @@ contract EEZCoverageTest is Base {
     // ──────────────────────────────────────────────
 
     function test_Constructor_ZeroRecoveryAddressReverts() public {
+        address proxyImplementation = deployCrossChainProxyImplementation();
         vm.expectRevert(EEZ.InvalidRecoveryAddress.selector);
-        new EEZ(address(0));
+        new EEZ(address(0), proxyImplementation);
     }
 
     // ──────────────────────────────────────────────

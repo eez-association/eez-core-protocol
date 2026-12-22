@@ -2,6 +2,7 @@
 pragma solidity 0.8.39;
 
 import {Script, console} from "forge-std/Script.sol";
+import {deployCrossChainProxyImplementation} from "./CrossChainProxyDeployment.sol";
 import {EEZProxy} from "../src/proxy/EEZProxy.sol";
 import {EEZL2} from "../src/L2/EEZL2.sol";
 
@@ -37,8 +38,10 @@ contract DeployL2 is Script {
     {
         require(rollupId != 0 && systemAddress != address(0), "Invalid L2 configuration");
         require(recoveryAddress != address(0) && upgradeOwner != address(0), "Zero address");
-        EEZL2 implementation = new EEZL2(rollupId, systemAddress, useGasLeft, recoveryAddress);
+        address proxyImplementation = deployCrossChainProxyImplementation();
+        EEZL2 implementation = new EEZL2(rollupId, systemAddress, useGasLeft, recoveryAddress, proxyImplementation);
         EEZContractL2 = EEZL2(address(new EEZProxy(address(implementation), upgradeOwner)));
+        console.log("L2_CROSS_CHAIN_PROXY_IMPLEMENTATION", proxyImplementation);
         console.log("EEZ_L2_IMPLEMENTATION", address(implementation));
         console.log("EEZ_L2_PROXY", address(EEZContractL2));
         console.log("EEZ_L2_PROXY_ADMIN", address(uint160(uint256(vm.load(address(EEZContractL2), ADMIN_SLOT)))));

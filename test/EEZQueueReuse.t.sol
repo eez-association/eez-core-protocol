@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {deployCrossChainProxyImplementation} from "../deployment/CrossChainProxyDeployment.sol";
 import {Base} from "./Base.t.sol";
 import {EEZ} from "../src/EEZ.sol";
 import {EEZBase} from "../src/base/EEZBase.sol";
@@ -14,7 +15,7 @@ import {
 
 /// @notice Exposes retained storage so queue resets can be distinguished from deletion.
 contract EEZQueueStorageHarness is EEZ {
-    constructor() EEZ(address(0xCAFE)) {}
+    constructor() EEZ(address(0xCAFE), deployCrossChainProxyImplementation()) {}
 
     function entryContext() external view returns (bool, uint64, uint256) {
         return (_insideExecution(), _currentEntryRollupId, _currentEntryIndex);

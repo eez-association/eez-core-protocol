@@ -2,15 +2,17 @@
 
 ## Follow-up reviews
 
-- [ ] **If EEZ is redeployed on mainnet, use the newer cross-chain proxy.** Compile
-      `CrossChainProxy.sol` without a metadata hash (`bytecode_hash = "none"`) and replace the
-      provider’s pinned proxy creation code with that build.
-      Consider wrapping destination reverts in `ExecutionReverted(revertData)` so EEZ and EEZL2
+- [ ] **Distinguish destination reverts from proxy forwarding failures.** Consider wrapping destination reverts in `ExecutionReverted(revertData)` so EEZ and EEZL2
       can recover the original revert data and handle forwarding failures separately.
       The current gas check mitigates gas starvation when the prover binds a nonzero destination
       gas cap to the user’s authorized gas budget.
 
 ## Gas
+
+- [ ] **EEZ address as an immutable in `CrossChainProxy`.** The implementation reads it from the
+      proxy's beacon slot: 2,100 gas on the first read per proxy and transaction. Passing it to the
+      constructor avoids the read, but the implementation is deployed before EEZ, so its address
+      must be predicted.
 
 - [ ] **Meta-hook entries through the transient serializer instead of storage.** `_transientEntries` /
       `_transientStaticEntries` go to storage and back within one tx. Extend
@@ -41,8 +43,8 @@
 
 ## Bytecode
 
-EEZ runtime is 22,778 B of the 24,576 B EIP-170 limit (1,798 B headroom); EEZL2 runtime is
-13,062 B. EEZ creation bytecode is 25,176 B before constructor arguments, below the 49,152 B
+EEZ runtime is 22,856 B of the 24,576 B EIP-170 limit (1,720 B headroom); EEZL2 runtime is
+13,008 B. EEZ creation bytecode is 24,928 B before constructor arguments, below the 49,152 B
 initcode limit. The compiler is tuned for size (`optimizer_runs = 1`, via-IR), so savings need
 config or source changes.
 

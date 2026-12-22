@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {deployCrossChainProxyImplementation} from "../deployment/CrossChainProxyDeployment.sol";
 import {BaseL2} from "./BaseL2.t.sol";
 import {EEZL2} from "../src/L2/EEZL2.sol";
 import {CrossChainCall, ExecutionEntry, StaticExecutionEntryL2} from "../src/interfaces/IEEZL2.sol";
@@ -20,7 +21,7 @@ contract GasProbeTest is BaseL2 {
         super.setUp();
         // The shared fixture runs with `useGasLeft = false`; this suite validates the observed-gas
         // keying itself, so it replaces the manager with a `useGasLeft = true` deployment.
-        manager = new EEZL2(TEST_ROLLUP_ID, SYSTEM_ADDRESS, true, SYSTEM_ADDRESS);
+        manager = new EEZL2(TEST_ROLLUP_ID, SYSTEM_ADDRESS, true, SYSTEM_ADDRESS, deployCrossChainProxyImplementation());
         proxyAddr = manager.createCrossChainProxy(remoteTarget, REMOTE_ROLLUP_ID);
         vm.deal(caller, 10 ether);
     }
@@ -123,7 +124,8 @@ contract GasProbeTest is BaseL2 {
     }
 
     function test_StaticGasDisabledKeepsZeroGasKey() public {
-        manager = new EEZL2(TEST_ROLLUP_ID, SYSTEM_ADDRESS, false, SYSTEM_ADDRESS);
+        manager =
+            new EEZL2(TEST_ROLLUP_ID, SYSTEM_ADDRESS, false, SYSTEM_ADDRESS, deployCrossChainProxyImplementation());
         proxyAddr = manager.createCrossChainProxy(remoteTarget, REMOTE_ROLLUP_ID);
         bytes memory data = hex"12345678";
         bytes32 hash = _ccHash(true, caller, TEST_ROLLUP_ID, remoteTarget, REMOTE_ROLLUP_ID, 0, data);

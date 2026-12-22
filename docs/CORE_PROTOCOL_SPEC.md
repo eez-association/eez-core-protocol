@@ -321,7 +321,7 @@ The shared rolling-hash transient fields, proxy registry, and base-event/error s
 
 Immutables: `ROLLUP_ID` (non-zero; 0 reverts `InvalidRollupId` — it is the mainnet sentinel in call hashes), `SYSTEM_ADDRESS` (not validated; `address(0)` is accepted for chains whose system caller is the zero address), and `USE_GAS_LEFT` (`callGas` in outgoing hashes: `gasleft()` when true, `0` when false). `RECOVERY_ADDRESS` is a separate nonzero immutable, configured by the fourth constructor argument; zero reverts `InvalidRecoveryAddress`, as on L1. Proxy construction sweeps prefunded ETH to this address. Outgoing call value still goes to `SYSTEM_ADDRESS`.
 
-The constructor is `EEZL2(uint64 rollupId, address systemAddress, bool useGasLeft, address recoveryAddress)`. Indexed mapping getters may expose retained inactive rows; callers must use the active lengths.
+The constructor is `EEZL2(uint64 rollupId, address systemAddress, bool useGasLeft, address recoveryAddress, address crossChainProxyImplementation)`; the last argument is the shared proxy implementation (§B.3). Indexed mapping getters may expose retained inactive rows; callers must use the active lengths.
 
 ### A.3 Transient Variables and `_insideExecution`
 
@@ -589,7 +589,7 @@ address      = address(uint160(uint256(keccak256(abi.encodePacked(
                )))))
 ```
 
-The constructor captures its EEZ contract from `msg.sender`. Under delegatecall the CREATE2 deployer is the EEZ (or EEZL2) proxy (`address(this)` in the execution context), not its implementation. Each implementation deploys a `CrossChainProxyBytecode` provider in the `EEZBase` constructor, stores its address as the immutable `PROXY_INIT_CODE_PROVIDER_CONTRACT`, and caches the hash of its returned init code. Proxy creation reads those bytes with an external call, then executes CREATE2 in EEZ (or EEZL2). The provider contains fixed `v0.1.0-rc.3` init code, independent of subsequent recompilation of `CrossChainProxy.sol`; updating that pinned payload changes proxy addresses. Deployments must pin the actual creation bytecode; the reference deployment and upgrade scripts are in [deployment/](../deployment/README.md), while compiler-pinned reference vectors are not provided here.
+The deployed contract is `EEZCrossChainBeaconProxy` (§B.3), whose constructor takes its EEZ contract from `msg.sender`. Under delegatecall the CREATE2 deployer is the EEZ (or EEZL2) proxy (`address(this)` in the execution context), not its implementation. Each implementation deploys a `EEZCrossChainBeaconProxyBytecode` provider in the `EEZBase` constructor, stores its address as the immutable `PROXY_INIT_CODE_PROVIDER_CONTRACT`, and caches the hash of its returned init code. Proxy creation reads those bytes with an external call, then executes CREATE2 in EEZ (or EEZL2). The provider contains fixed `EEZCrossChainBeaconProxy` init code, independent of subsequent recompilation; updating that pinned payload changes proxy addresses, while changing the shared `CrossChainProxy` implementation does not. Deployments must pin the actual creation bytecode; the reference deployment and upgrade scripts are in [deployment/](../deployment/README.md), while compiler-pinned reference vectors are not provided here.
 
 The salt is exactly `(originalRollupId, originalAddress)` — no `domain` or `block.chainid` term is mixed in. `createCrossChainProxy` and `computeCrossChainProxyAddress` are defined on `EEZBase` and inherited by both `EEZ` and `EEZL2`. A proxy stands in for a REMOTE address, never one on the contract's own network: `_createCrossChainProxyInternal` reverts `SameNetworkProxy(rollupId)` when `originalRollupId` equals the contract's own network id (`MAINNET_ROLLUP_ID` on L1, `ROLLUP_ID` on L2), so `createCrossChainProxy`, `getOrCreateCrossChainProxy` and the auto-creation path during execution are all covered by the one check.
 
@@ -910,13 +910,18 @@ Inherited from `EEZBase`. Identical formula on both L1 and L2 (§B.1); L2's `Sam
 
 ### B.3 CrossChainProxy.sol
 
-```solidity
-constructor()
-```
+Two contracts:
 
-One immutable: `EEZ` (`src/base/CrossChainProxy.sol`), holding the deploying EEZ contract address from `msg.sender` (L1 `EEZ` or L2 `EEZL2`). The `(originalAddress, originalRollupId)` pair lives in the CREATE2 salt and the EEZ contract's `authorizedProxies` mapping. The proxy is constructed by `EEZBase._createCrossChainProxyInternal` (reached via the external `createCrossChainProxy` or auto-creation in `_processL2ToL1Calls` (L1) / `_processIncomingCalls` (L2)).
+- **`EEZCrossChainBeaconProxy`** (`src/proxy/`), deployed once per remote address. An OpenZeppelin `BeaconProxy` whose beacon is the deploying EEZ contract (L1 `EEZ` or L2 `EEZL2`). On each call it reads `EEZ.getCrossChainProxyImplementation()` and delegates to it. The EEZ address is also stored in its ERC-1967 beacon slot.
+- **`CrossChainProxy`** (`src/base/`), the shared implementation. It reads `EEZ` from the beacon slot of the calling proxy. Its only immutable is `SELF`, its own address, used by the static-context probe.
 
-The constructor sweeps any ether predeployed at the proxy address (otherwise stuck) to `IEEZ(msg.sender).RECOVERY_ADDRESS()`, best-effort: the transfer result is ignored and failed recovery leaves ETH in the proxy. The sweep is capped at `RECOVERY_ETHER_GAS = 100_000` (the EVM forwards min(cap, available)), with the 2,300-gas stipend for a value-bearing CALL. Any caller-side return-data copying is paid outside the recipient's gas budget. `RECOVERY_ADDRESS()` is on the shared `IEEZ` interface and is a separately configured nonzero immutable on both L1 and L2 (`InvalidRecoveryAddress` rejects zero). L2 outgoing value still goes to `SYSTEM_ADDRESS`.
+`getCrossChainProxyImplementation` is an immutable of `EEZBase`, set in the constructor (`InvalidCrossChainProxyImplementation` rejects an address without code). It changes only by upgrading EEZ, which upgrades every proxy at once and keeps their addresses. `EEZBase.implementation()` returns the same value because the OpenZeppelin constructor validates the beacon through it.
+
+Both contracts are compiled for Osaka, so the same bytecode runs on L1 and L2.
+
+The `(originalAddress, originalRollupId)` pair lives in the CREATE2 salt and the EEZ contract's `authorizedProxies` mapping. The proxy is constructed by `EEZBase._createCrossChainProxyInternal` (reached via the external `createCrossChainProxy` or auto-creation in `_processL2ToL1Calls` (L1) / `_processIncomingCalls` (L2)).
+
+The `EEZCrossChainBeaconProxy` constructor sweeps any ether predeployed at the proxy address (otherwise stuck) to `IEEZ(msg.sender).RECOVERY_ADDRESS()`, best-effort: the transfer result is ignored and failed recovery leaves ETH in the proxy. The sweep is capped at `RECOVERY_ETHER_GAS = 100_000` (the EVM forwards min(cap, available)), with the 2,300-gas stipend for a value-bearing CALL. Any caller-side return-data copying is paid outside the recipient's gas budget. `RECOVERY_ADDRESS()` is on the shared `IEEZ` interface and is a separately configured nonzero immutable on both L1 and L2 (`InvalidRecoveryAddress` rejects zero). L2 outgoing value still goes to `SYSTEM_ADDRESS`.
 
 #### `executeOnBehalf(address destination, uint64 callGas, bytes calldata data)` (payable ABI through `ICrossChainProxy`)
 
@@ -928,15 +933,12 @@ Else: route through `_fallback()` — the transparent-proxy pattern: the admin (
 
 #### `staticCheck()` (private selector used by the payable fallback)
 
-The payable fallback handles this selector locally only if `msg.sender == address(this)`: attempt `_staticDetector = 0` (a `tstore`), then return. In static context this halts; in normal context it succeeds with empty return data. Any value attached to this self-call remains in the proxy. Other callers route through `_fallback()` with their original calldata and value. `STATIC_CHECK_SELECTOR` is a private constant; `staticCheck` is not declared in the public ABI. `src/interfaces/ICrossChainProxy.sol` exposes only `executeOnBehalf`.
+The payable fallback handles this selector locally only when `CrossChainProxy` is called directly (`address(this) == SELF`): attempt `_staticDetector = 0` (a `tstore`), then return. In static context this halts; in normal context it succeeds with empty return data. Through a proxy the selector is ordinary calldata and routes through `_fallback()` with its original value, even when the proxy calls itself. `STATIC_CHECK_SELECTOR` is a private constant; `staticCheck` is not declared in the public ABI. `src/interfaces/ICrossChainProxy.sol` exposes only `executeOnBehalf`.
 
-Because the check is on `msg.sender`, a destination that makes the proxy call itself with this selector via `executeOnBehalf` also reaches the detector rather than a forwarded cross-chain call. The prover must reproduce that outcome.
-
-#### `fallback() external payable` and `_fallback()` internal
+#### `fallback() external payable` and `_fallback(address EEZ)` internal
 
 ```
-staticCheckGas = IEEZ(EEZ).STATIC_CHECK_GAS() // cap set by EEZ, read on every fallback
-(detectSuccess, _) = address(this).call{gas: staticCheckGas}(abi.encodeWithSelector(STATIC_CHECK_SELECTOR))
+(detectSuccess, _) = SELF.call{gas: STATIC_CHECK_GAS}(abi.encodeWithSelector(STATIC_CHECK_SELECTOR))
 if (!detectSuccess):
     // STATICCALL context — look up cached result
     (success, result) = EEZ.staticcall(abi.encodeCall(IEEZ.staticCrossChainCall, (msg.sender, msg.data)))
@@ -1395,7 +1397,7 @@ enforce an honest prover; the proof system must reject expected hashes containin
 The proxy address for a `(originalAddress, originalRollupId)` pair is fully determined by:
 - The deploying EEZ contract (the proxy captures it from `msg.sender`; there are no constructor arguments)
 - Salt: `keccak256(abi.encodePacked(originalRollupId, originalAddress))` — the ONLY place the pair enters the derivation; all proxies of one EEZ contract share identical init code
-- `CrossChainProxy` creation code
+- `EEZCrossChainBeaconProxy` creation code
 
 For a fixed EEZ address and proxy init-code hash, the same pair maps to the same proxy address. With that fixed configuration, deploying the pair again would collide. An implementation upgrade that changes `PROXY_INIT_CODE_HASH` changes predicted addresses and can permit another proxy for the same pair; existing authorization storage is not automatically removed. A proxy for the contract's own network is unrepresentable (`SameNetworkProxy`).
 
@@ -1483,9 +1485,9 @@ A `CrossChainProxy` represents exactly one `(originalAddress, originalRollupId)`
 
 ### I.7 Static Context Detection
 
-The `tstore` / `tload` asymmetry is the basis for STATICCALL detection: `tstore` reverts in static context, `tload` does not. The proxy's `_fallback` self-calls `staticCheck()` (which attempts `tstore`); if the self-call reverts, the proxy is in static context and routes to `staticCrossChainCall`. This works because:
+The `tstore` / `tload` asymmetry is the basis for STATICCALL detection: `tstore` reverts in static context, `tload` does not. The proxy's `_fallback` calls `staticCheck()` directly on the implementation contract (which attempts `tstore`); if that call reverts, the proxy is in static context and routes to `staticCrossChainCall`. This works because:
 - The detector uses the CALL opcode, but inherits its parent's static restriction; it cannot enable writes.
-- With sufficient gas, the attempted `TSTORE` succeeds in mutable context and halts in static context. The self-call is bounded by EEZ's `STATIC_CHECK_GAS` (currently 1,000); probe failure alone does not distinguish a static restriction from insufficient probe gas.
+- With sufficient gas, the attempted `TSTORE` succeeds in mutable context and halts in static context. The call is bounded by the `CrossChainProxy` constant `STATIC_CHECK_GAS` (1,000); probe failure alone does not distinguish a static restriction from insufficient probe gas.
 
 A misbehaving destination contract that suppresses the static context would still hit `staticCrossChainCall` via this detector — there is no way to fake a non-static context from inside a STATICCALL.
 

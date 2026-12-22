@@ -2,17 +2,27 @@
 pragma solidity ^0.8.28;
 
 import {Test, Vm} from "forge-std/Test.sol";
+import {deployCrossChainProxyImplementation} from "../deployment/CrossChainProxyDeployment.sol";
 import {EEZ} from "../src/EEZ.sol";
 import {EEZL2} from "../src/L2/EEZL2.sol";
 import {EEZBase} from "../src/base/EEZBase.sol";
-import {CrossChainProxyBytecode} from "../src/base/CrossChainProxyBytecode.sol";
+import {EEZCrossChainBeaconProxyBytecode} from "../src/base/EEZCrossChainBeaconProxyBytecode.sol";
 import {IEEZ} from "../src/interfaces/IEEZ.sol";
 import {ICrossChainProxy} from "../src/interfaces/ICrossChainProxy.sol";
 
-/// @dev Compiled CrossChainProxy init code. Loaded from the artifact because the proxy targets a
+/// @dev Compiled EEZCrossChainBeaconProxy init code. Loaded from the artifact because the proxy targets a
 ///      different EVM version than EEZ, so one file cannot import both.
 function proxyInitCode() view returns (bytes memory) {
-    return Vm(address(uint160(uint256(keccak256("hevm cheat code"))))).getCode("CrossChainProxy.sol:CrossChainProxy");
+    return Vm(address(uint160(uint256(keccak256("hevm cheat code")))))
+        .getCode("EEZCrossChainBeaconProxy.sol:EEZCrossChainBeaconProxy");
+}
+
+/// @dev Stands in for a later proxy implementation.
+contract UpgradedProxyImplementation {
+    fallback() external payable {
+        bytes memory result = bytes("upgraded");
+        assembly { return(add(result, 0x20), mload(result)) }
+    }
 }
 
 contract GasBurningRecovery {
@@ -31,17 +41,22 @@ contract RecordingRecovery {
 
 contract ProxyManagerHarness {
     address public RECOVERY_ADDRESS;
-    uint256 public STATIC_CHECK_GAS = 1_000;
-
-    function setStaticCheckGas(uint256 newCap) external {
-        STATIC_CHECK_GAS = newCap;
-    }
+    address public getCrossChainProxyImplementation;
     address public observedSource;
     uint256 public observedValue;
     bytes public observedData;
 
     constructor(address recovery) {
         RECOVERY_ADDRESS = recovery;
+        getCrossChainProxyImplementation = deployCrossChainProxyImplementation();
+    }
+
+    function implementation() external view returns (address) {
+        return getCrossChainProxyImplementation;
+    }
+
+    function setProxyImplementation(address next) external {
+        getCrossChainProxyImplementation = next;
     }
 
     function deploy(bytes32 salt) external returns (address proxy) {
@@ -128,17 +143,20 @@ contract ProxyBehaviorTest is Test {
         assertEq(proxy.balance, 0);
     }
 
-    function test_ManagerDirectedSelfCallUsesLocalDetector() public {
+    function test_StaticDetectorRunsOnlyOnDirectImplementationCalls() public {
         ProxyManagerHarness manager = new ProxyManagerHarness(address(0xCAFE));
         address proxy = manager.deploy(0);
+        // Through a proxy the selector is ordinary calldata, even when the proxy calls itself.
         manager.callSelf(proxy);
-        assertEq(manager.observedSource(), address(0));
-        vm.prank(proxy);
-        (bool ok, bytes memory result) = proxy.call{gas: 1000}(abi.encodeWithSelector(STATIC_CHECK_SELECTOR));
+        assertEq(manager.observedSource(), proxy);
+        address implementation = manager.getCrossChainProxyImplementation();
+        (bool ok, bytes memory result) = implementation.call{gas: 1000}(abi.encodeWithSelector(STATIC_CHECK_SELECTOR));
         assertTrue(ok, "mutable detector fits the probe gas budget");
         assertEq(result.length, 0);
-        vm.prank(proxy);
-        (ok,) = proxy.staticcall{gas: 1000}(abi.encodeWithSelector(STATIC_CHECK_SELECTOR));
+        (ok,) = implementation.staticcall{gas: 1000}(abi.encodeWithSelector(STATIC_CHECK_SELECTOR));
+        assertFalse(ok);
+        // Any other direct call has no beacon to forward to.
+        (ok,) = implementation.call(hex"12345678");
         assertFalse(ok);
     }
 
@@ -152,32 +170,27 @@ contract ProxyBehaviorTest is Test {
         assertEq(manager.observedSource(), address(0));
     }
 
-    function test_ExistingProxyReadsUpdatedManagerProbeCap() public {
+    function test_ExistingProxyFollowsUpdatedImplementation() public {
         ProxyManagerHarness manager = new ProxyManagerHarness(address(0xCAFE));
         address proxy = manager.deploy(0);
         bytes memory data = hex"12345678";
         (bool ok, bytes memory result) = proxy.call(data);
         assertTrue(ok);
         assertEq(result, bytes("forwarded"));
-
-        // Zero makes the probe fail even in mutable context, proving the cap is read live.
-        manager.setStaticCheckGas(0);
-        (ok, result) = proxy.call(data);
-        assertTrue(ok);
-        assertEq(result, data);
-
-        manager.setStaticCheckGas(2_000);
-        (ok, result) = proxy.call(data);
-        assertTrue(ok);
-        assertEq(result, bytes("forwarded"));
         (ok, result) = proxy.staticcall(data);
         assertTrue(ok);
         assertEq(result, data);
+
+        // The proxy reads the implementation from its beacon on every call.
+        manager.setProxyImplementation(address(new UpgradedProxyImplementation()));
+        (ok, result) = proxy.call(data);
+        assertTrue(ok);
+        assertEq(result, bytes("upgraded"));
     }
 
     function test_DelegatecallEEZProxyPredictionRecoveryAndAuthorization() public {
         address recovery = makeAddr("recovery");
-        EEZ implementation = new EEZ(recovery);
+        EEZ implementation = new EEZ(recovery, deployCrossChainProxyImplementation());
         EEZ delegated = EEZ(address(new DelegateEEZHarness(address(implementation))));
         address predicted = delegated.computeCrossChainProxyAddress(address(0xBEEF), 1);
         uint256 recoveryBefore = recovery.balance;
@@ -193,12 +206,12 @@ contract ProxyBehaviorTest is Test {
         // The deploying EEZ proxy is authorized; its implementation is not.
         bytes memory payload = abi.encodeCall(
             ICrossChainProxy.executeOnBehalf,
-            (address(implementation), uint64(0), abi.encodeCall(IEEZ.STATIC_CHECK_GAS, ()))
+            (address(implementation), uint64(0), abi.encodeCall(IEEZ.RECOVERY_ADDRESS, ()))
         );
         vm.prank(address(delegated));
         (bool ok, bytes memory result) = actual.call(payload);
         assertTrue(ok);
-        assertEq(abi.decode(result, (uint256)), implementation.STATIC_CHECK_GAS());
+        assertEq(abi.decode(result, (address)), recovery);
         vm.prank(address(implementation));
         (ok, result) = actual.call(payload);
         assertFalse(ok);
@@ -207,10 +220,12 @@ contract ProxyBehaviorTest is Test {
 
     function testFuzz_PinnedBytecodeDeployment(bool onL2, bool delegated, address remote) public {
         address recovery = makeAddr("pinned-recovery");
-        EEZBase implementation =
-            onL2 ? EEZBase(address(new EEZL2(2, address(this), false, recovery))) : EEZBase(address(new EEZ(recovery)));
+        address proxyImplementation = deployCrossChainProxyImplementation();
+        EEZBase implementation = onL2
+            ? EEZBase(address(new EEZL2(2, address(this), false, recovery, proxyImplementation)))
+            : EEZBase(address(new EEZ(recovery, proxyImplementation)));
         EEZBase manager = delegated ? EEZBase(address(new DelegateEEZHarness(address(implementation)))) : implementation;
-        CrossChainProxyBytecode provider = manager.PROXY_INIT_CODE_PROVIDER_CONTRACT();
+        EEZCrossChainBeaconProxyBytecode provider = manager.PROXY_INIT_CODE_PROVIDER_CONTRACT();
         assertGt(address(provider).code.length, 0);
         assertEq(address(provider), address(implementation.PROXY_INIT_CODE_PROVIDER_CONTRACT()));
         bytes32 initHash = keccak256(provider.getProxyBytecode());
@@ -221,7 +236,7 @@ contract ProxyBehaviorTest is Test {
             address(uint160(uint256(keccak256(abi.encodePacked(bytes1(0xff), address(manager), salt, initHash)))));
         assertEq(manager.computeCrossChainProxyAddress(remote, remoteRollupId), predicted);
         vm.deal(predicted, 1 ether);
-        vm.expectCall(address(provider), abi.encodeCall(CrossChainProxyBytecode.getProxyBytecode, ()));
+        vm.expectCall(address(provider), abi.encodeCall(EEZCrossChainBeaconProxyBytecode.getProxyBytecode, ()));
         address actual = manager.createCrossChainProxy(remote, remoteRollupId);
         assertEq(actual, predicted);
         assertGt(actual.code.length, 0);
@@ -234,18 +249,20 @@ contract ProxyBehaviorTest is Test {
 
         // The provider supplies bytes; only the manager may direct the resulting proxy.
         bytes memory payload = abi.encodeCall(
-            ICrossChainProxy.executeOnBehalf, (address(manager), uint64(0), abi.encodeCall(IEEZ.STATIC_CHECK_GAS, ()))
+            ICrossChainProxy.executeOnBehalf, (address(manager), uint64(0), abi.encodeCall(IEEZ.RECOVERY_ADDRESS, ()))
         );
         vm.prank(address(manager));
         (bool ok, bytes memory result) = actual.call(payload);
         assertTrue(ok);
-        assertEq(abi.decode(result, (uint256)), manager.STATIC_CHECK_GAS());
+        assertEq(abi.decode(result, (address)), recovery);
         vm.prank(address(provider));
         (ok,) = actual.call(payload);
         assertFalse(ok);
 
         // Already authorized proxies do not need another provider read.
-        vm.mockCallRevert(address(provider), abi.encodeCall(CrossChainProxyBytecode.getProxyBytecode, ()), hex"1234");
+        vm.mockCallRevert(
+            address(provider), abi.encodeCall(EEZCrossChainBeaconProxyBytecode.getProxyBytecode, ()), hex"1234"
+        );
         assertEq(manager.getOrCreateCrossChainProxy(remote, remoteRollupId), actual);
         vm.clearMockedCalls();
         vm.expectRevert();
@@ -253,11 +270,11 @@ contract ProxyBehaviorTest is Test {
     }
 
     function test_ProviderReadFailureDoesNotAuthorizeProxy() public {
-        EEZ manager = new EEZ(address(0xCAFE));
+        EEZ manager = new EEZ(address(0xCAFE), deployCrossChainProxyImplementation());
         address predicted = manager.computeCrossChainProxyAddress(address(0xBEEF), 1);
         vm.mockCallRevert(
             address(manager.PROXY_INIT_CODE_PROVIDER_CONTRACT()),
-            abi.encodeCall(CrossChainProxyBytecode.getProxyBytecode, ()),
+            abi.encodeCall(EEZCrossChainBeaconProxyBytecode.getProxyBytecode, ()),
             hex"1234"
         );
         vm.expectRevert(bytes(hex"1234"));
@@ -271,7 +288,7 @@ contract ProxyBehaviorTest is Test {
 
     function test_RecoveryCallsContractOnlyForPrefundedProxy() public {
         RecordingRecovery recovery = new RecordingRecovery();
-        EEZ manager = new EEZ(address(recovery));
+        EEZ manager = new EEZ(address(recovery), deployCrossChainProxyImplementation());
         manager.createCrossChainProxy(address(1), 1);
         assertEq(recovery.calls(), 0);
         address predicted = manager.computeCrossChainProxyAddress(address(2), 1);

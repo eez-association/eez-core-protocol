@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {deployCrossChainProxyImplementation} from "../../deployment/CrossChainProxyDeployment.sol";
 import {EEZ} from "../../src/EEZ.sol";
 import {EEZProxy} from "../../src/proxy/EEZProxy.sol";
 import {EEZTest} from "../EEZ.t.sol";
@@ -12,7 +13,8 @@ import {EEZStaticLookupTest} from "../EEZStaticLookup.t.sol";
 ///      immediate self-calls, queued execution, and cross-chain proxy identity and authorization.
 contract EEZProxyExecutionIntegrationTest is EEZTest {
     function _deployEEZ(address recovery) internal override returns (EEZ) {
-        return EEZ(address(new EEZProxy(address(new EEZ(recovery)), makeAddr("EEZ upgrade owner"))));
+        EEZ implementation = new EEZ(recovery, deployCrossChainProxyImplementation());
+        return EEZ(address(new EEZProxy(address(implementation), makeAddr("EEZ upgrade owner"))));
     }
 }
 
@@ -21,7 +23,8 @@ contract EEZProxyExecutionIntegrationTest is EEZTest {
 ///      successful entry can still advance its root, and malformed executions bubble their errors.
 contract EEZProxyRevertIntegrationTest is EEZCoverageTest {
     function _deployEEZ(address recovery) internal override returns (EEZ) {
-        return EEZ(address(new EEZProxy(address(new EEZ(recovery)), makeAddr("EEZ upgrade owner"))));
+        EEZ implementation = new EEZ(recovery, deployCrossChainProxyImplementation());
+        return EEZ(address(new EEZProxy(address(implementation), makeAddr("EEZ upgrade owner"))));
     }
 }
 
@@ -29,6 +32,7 @@ contract EEZProxyRevertIntegrationTest is EEZCoverageTest {
 /// @dev Includes static callbacks into L1, retries around local writes, cached reverts, and expiry.
 contract EEZProxyStaticIntegrationTest is EEZStaticLookupTest {
     function _deployEEZ(address recovery) internal override returns (EEZ) {
-        return EEZ(address(new EEZProxy(address(new EEZ(recovery)), makeAddr("EEZ upgrade owner"))));
+        EEZ implementation = new EEZ(recovery, deployCrossChainProxyImplementation());
+        return EEZ(address(new EEZProxy(address(implementation), makeAddr("EEZ upgrade owner"))));
     }
 }

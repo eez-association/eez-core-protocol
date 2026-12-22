@@ -210,9 +210,9 @@ interface IEEZ {
     /// @return Address receiving ether recovered during proxy deployment.
     function RECOVERY_ADDRESS() external view returns (address);
 
-    /// @notice Gas cap for the proxy's static-context probe.
-    /// @return Maximum gas forwarded to the proxy's static-context detection self-call.
-    function STATIC_CHECK_GAS() external view returns (uint256);
+    /// @notice Implementation that every cross-chain proxy delegates to, read by the proxies on each call.
+    /// @return Address of the deployed `CrossChainProxy` contract.
+    function getCrossChainProxyImplementation() external view returns (address);
 
     /// @notice Computes the deterministic CREATE2 address of the CrossChainProxy for an (address, rollup) pair.
     /// @param originalAddress The address this proxy represents on the source rollup

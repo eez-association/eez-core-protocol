@@ -2,7 +2,7 @@
 pragma solidity 0.8.39;
 
 import {IEEZ, ProxyInfo, RollupUpdate} from "../interfaces/IEEZ.sol";
-import {CrossChainProxyBytecode} from "./CrossChainProxyBytecode.sol";
+import {EEZCrossChainBeaconProxyBytecode} from "./EEZCrossChainBeaconProxyBytecode.sol";
 
 /// @title EEZBase
 /// @notice Direction-neutral shared base for the L1 (`EEZ`) and L2 (`EEZL2`) cross-chain managers.
@@ -59,12 +59,6 @@ abstract contract EEZBase is IEEZ {
     ///         `executeIncomingCrossChainCall` verifies the inbound call with that call's own `gas` field.
     uint64 internal constant ZERO_CALL_GAS = 0;
 
-    /// @notice Gas cap for proxies' static-context probes; read from the EEZ contract on each call.
-    /// @dev TSTORE consumes the probe's gas in static context; 1,000 covers the current mutable probe.
-    ///      The EEZ contract will be upgradeable, but proxies will not. If a major EVM gas repricing
-    ///      occurs, upgrading the EEZ contract can adjust this cap without replacing proxies.
-    uint256 public constant STATIC_CHECK_GAS = 1_000;
-
     /// @dev Estimated dispatch and account-access overhead across EEZ -> proxy -> destination.
     ///      Excludes payload processing and ETH transfers, which are estimated separately.
     uint256 internal constant ESTIMATED_FIXED_CALL_OVERHEAD = 10_000;
@@ -73,8 +67,13 @@ abstract contract EEZBase is IEEZ {
     //  Immutables
     // ──────────────────────────────────────────────
 
+    /// @notice `CrossChainProxy` contract that every cross-chain proxy delegates to.
+    /// @dev This contract is the proxies' beacon: they read this value on each call. It changes only
+    ///      by upgrading EEZ, which upgrades all proxies at once.
+    address public immutable getCrossChainProxyImplementation;
+
     /// @notice Provider of the pinned proxy creation code, deployed with this implementation.
-    CrossChainProxyBytecode public immutable PROXY_INIT_CODE_PROVIDER_CONTRACT;
+    EEZCrossChainBeaconProxyBytecode public immutable PROXY_INIT_CODE_PROVIDER_CONTRACT;
 
     /// @notice Cached hash of the argument-free proxy creation code for CREATE2 address prediction.
     /// @dev The proxy captures its deploying EEZ contract via msg.sender, so this hash is also
@@ -181,13 +180,22 @@ abstract contract EEZBase is IEEZ {
     ///      (`createCrossChainProxy`, `getOrCreateCrossChainProxy`, execution) is covered.
     error SameNetworkProxy(uint64 rollupId);
 
+    /// @notice The constructor was given a proxy implementation without code.
+    /// @dev A proxy delegating to a codeless address would report success without executing anything.
+    error InvalidCrossChainProxyImplementation();
+
     // ──────────────────────────────────────────────
     //  Constructor
     // ──────────────────────────────────────────────
 
-    /// @notice Deploys the pinned bytecode provider and caches its CREATE2 init-code hash.
-    constructor() {
-        CrossChainProxyBytecode bytecodeProvider = new CrossChainProxyBytecode();
+    /// @notice Sets the proxies' implementation, deploys the pinned bytecode provider and caches its
+    ///         CREATE2 init-code hash.
+    /// @param _crossChainProxyImplementation Deployed `CrossChainProxy` contract
+    constructor(address _crossChainProxyImplementation) {
+        if (_crossChainProxyImplementation.code.length == 0) revert InvalidCrossChainProxyImplementation();
+        getCrossChainProxyImplementation = _crossChainProxyImplementation;
+
+        EEZCrossChainBeaconProxyBytecode bytecodeProvider = new EEZCrossChainBeaconProxyBytecode();
         PROXY_INIT_CODE_PROVIDER_CONTRACT = bytecodeProvider;
         PROXY_INIT_CODE_HASH = keccak256(bytecodeProvider.getProxyBytecode());
     }
@@ -210,6 +218,14 @@ abstract contract EEZBase is IEEZ {
     /// @dev L1 (EEZ) returns `MAINNET_ROLLUP_ID` (0); L2 (EEZL2) returns its own `ROLLUP_ID`.
     /// @return Identifier of this manager's own network, which cannot be a proxy's remote network.
     function _getRollupId() internal view virtual returns (uint64);
+
+    /// @notice Standard beacon getter; same value as `getCrossChainProxyImplementation`.
+    /// @dev OpenZeppelin's BeaconProxy constructor calls it to validate the beacon. It is the cross-chain
+    ///      proxies' implementation, not the implementation of this EEZ contract.
+    /// @return Address of the deployed `CrossChainProxy` contract.
+    function implementation() external view returns (address) {
+        return getCrossChainProxyImplementation;
+    }
 
     /// @notice Creates a new CrossChainProxy for an address on another rollup
     /// @param originalAddress The address this proxy represents on the source rollup

@@ -326,9 +326,15 @@ contract EEZ is EEZBase, ExpectedL1ToL2CallTransient, VerifiedRollupsTransient {
     //  Constructor
     // ──────────────────────────────────────────────
 
-    /// @notice Configures the nonzero recipient of ether recovered during proxy deployment.
-    /// @param _recoveryAddress Recipient of ether swept from proxies at construction
-    constructor(address _recoveryAddress) {
+    /// @notice Configures the ether recovery recipient and the cross-chain proxies' implementation.
+    /// @param _recoveryAddress Nonzero recipient of ether swept from proxies at construction
+    /// @param _crossChainProxyImplementation Deployed `CrossChainProxy` contract
+    constructor(
+        address _recoveryAddress,
+        address _crossChainProxyImplementation
+    )
+        EEZBase(_crossChainProxyImplementation)
+    {
         if (_recoveryAddress == address(0)) revert InvalidRecoveryAddress();
         RECOVERY_ADDRESS = _recoveryAddress;
     }

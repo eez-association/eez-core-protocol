@@ -382,7 +382,8 @@ contract EEZExpressivenessL2Test is BaseL2 {
         rate = 1;
         uint256 beforeGas = gasleft();
         (bool ok, bytes memory result) = address(this).staticcall(abi.encodeCall(this.expensiveRate, ()));
-        uint64 callbackGas = uint64(beforeGas - gasleft() + 20_000);
+        // The margin covers the callback proxy's own work and the 1/64 withheld at each of its two hops.
+        uint64 callbackGas = uint64(beforeGas - gasleft() + 40_000);
         // Headroom covers the proxy + manager lookup with cold accounts and slots (an isolated run
         // starts every call cold); it stays far below one callback, so two candidates never fit.
         uint64 quoteGas = callbackGas + 150_000;

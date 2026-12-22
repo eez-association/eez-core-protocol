@@ -6,6 +6,7 @@ import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {TestHashes} from "../TestHashes.sol";
+import {deployCrossChainProxyImplementation} from "../../deployment/CrossChainProxyDeployment.sol";
 import {EEZL2} from "../../src/L2/EEZL2.sol";
 import {Bridge} from "../../src/periphery/Bridge.sol";
 import {WrappedToken} from "../../src/periphery/WrappedToken.sol";
@@ -83,8 +84,9 @@ contract BridgeEdgeCasesTest is Test, TestHashes {
     receive() external payable {}
 
     function setUp() public {
-        managerA = new EEZL2(A_ID, address(this), false, address(this));
-        managerB = new EEZL2(B_ID, address(this), false, address(this));
+        address proxyImplementation = deployCrossChainProxyImplementation();
+        managerA = new EEZL2(A_ID, address(this), false, address(this), proxyImplementation);
+        managerB = new EEZL2(B_ID, address(this), false, address(this), proxyImplementation);
         bridgeA = new InitializedBridge(address(managerA), A_ID, address(this));
         bridgeB = new InitializedBridge(address(managerB), B_ID, address(this));
         bridgeA.setCanonicalBridgeAddress(address(bridgeB));

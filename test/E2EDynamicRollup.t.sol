@@ -2,6 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {Test} from "forge-std/Test.sol";
+import {deployCrossChainProxyImplementation} from "../deployment/CrossChainProxyDeployment.sol";
 import {EEZL2} from "../src/L2/EEZL2.sol";
 import {ExecutionEntry, StaticExecutionEntryL2} from "../src/interfaces/IEEZL2.sol";
 import {ExecutionEntry as L1Entry, StaticExecutionEntry} from "../src/interfaces/IEEZ.sol";
@@ -91,7 +92,7 @@ contract E2EDynamicRollupTest is Test {
 
     function _incomingTablesExecute(uint64 id) internal {
         Counter target = new Counter();
-        EEZL2 manager = new EEZL2(id, address(this), false, address(this));
+        EEZL2 manager = new EEZL2(id, address(this), false, address(this), deployCrossChainProxyImplementation());
         (L1Entry[] memory l1, ExecutionEntry[] memory l2) =
             new IncomingScenarioHarness(id).buildTables(address(target), address(0x123));
         assertEq(l1[0].destinationRollupId, id);
@@ -104,7 +105,7 @@ contract E2EDynamicRollupTest is Test {
     function _outgoingTablesExecute(uint64 id) internal {
         address source = address(0x123);
         address remote = address(0x456);
-        EEZL2 manager = new EEZL2(id, address(this), false, address(this));
+        EEZL2 manager = new EEZL2(id, address(this), false, address(this), deployCrossChainProxyImplementation());
         (L1Entry[] memory l1, ExecutionEntry[] memory l2) = new OutgoingScenarioHarness(id).buildTables(remote, source);
         assertEq(l1[0].destinationRollupId, id);
         assertEq(l1[0].rollupUpdates[0].rollupId, id);

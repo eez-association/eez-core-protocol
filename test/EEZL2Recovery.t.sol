@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {deployCrossChainProxyImplementation} from "../deployment/CrossChainProxyDeployment.sol";
 import {BaseL2} from "./BaseL2.t.sol";
 import {EEZL2} from "../src/L2/EEZL2.sol";
 
@@ -15,7 +16,7 @@ contract EEZL2RecoveryTest is BaseL2 {
     address internal constant REMOTE = address(0xBEEF);
 
     function setUp() public virtual override {
-        manager = new EEZL2(TEST_ROLLUP_ID, SYSTEM_ADDRESS, false, RECOVERY);
+        manager = new EEZL2(TEST_ROLLUP_ID, SYSTEM_ADDRESS, false, RECOVERY, deployCrossChainProxyImplementation());
     }
 
     function test_ConstructorKeepsRecoveryAndSystemIndependent() public view {
@@ -25,12 +26,13 @@ contract EEZL2RecoveryTest is BaseL2 {
     }
 
     function test_ConstructorRejectsZeroRecovery() public {
+        address proxyImplementation = deployCrossChainProxyImplementation();
         vm.expectRevert(EEZL2.InvalidRecoveryAddress.selector);
-        new EEZL2(TEST_ROLLUP_ID, SYSTEM_ADDRESS, false, address(0));
+        new EEZL2(TEST_ROLLUP_ID, SYSTEM_ADDRESS, false, address(0), proxyImplementation);
     }
 
     function test_ZeroSystemConventionStillAllowsNonzeroRecovery() public {
-        EEZL2 zeroSystem = new EEZL2(TEST_ROLLUP_ID, address(0), false, RECOVERY);
+        EEZL2 zeroSystem = new EEZL2(TEST_ROLLUP_ID, address(0), false, RECOVERY, deployCrossChainProxyImplementation());
         assertEq(zeroSystem.SYSTEM_ADDRESS(), address(0));
         assertEq(zeroSystem.RECOVERY_ADDRESS(), RECOVERY);
     }
@@ -68,7 +70,8 @@ contract EEZL2RecoveryTest is BaseL2 {
 
     function test_RejectedRecoveryRemainsBestEffortWithoutSystemFallback() public {
         RejectL2Recovery rejecter = new RejectL2Recovery();
-        manager = new EEZL2(TEST_ROLLUP_ID, SYSTEM_ADDRESS, false, address(rejecter));
+        manager =
+            new EEZL2(TEST_ROLLUP_ID, SYSTEM_ADDRESS, false, address(rejecter), deployCrossChainProxyImplementation());
         address predicted = manager.computeCrossChainProxyAddress(REMOTE, REMOTE_ROLLUP_ID);
         vm.deal(predicted, 1 ether);
         uint256 systemBefore = SYSTEM_ADDRESS.balance;

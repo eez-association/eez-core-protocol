@@ -4,6 +4,7 @@ import {Test} from "forge-std/Test.sol";
 import {EEZToken} from "../../../src/periphery/defiMock/EEZToken.sol";
 import {EEZWrappedNative} from "../../../src/periphery/defiMock/EEZWrappedNative.sol";
 import {EEZL2} from "../../../src/L2/EEZL2.sol";
+import {deployCrossChainProxyImplementation} from "../../../deployment/CrossChainProxyDeployment.sol";
 
 // A contract can advertise proxy-like getters without belonging to EEZ's registry.
 contract UnregisteredProxyLookalike {
@@ -27,7 +28,7 @@ contract EEZTokenTest is Test {
     address spenderProxy;
 
     function setUp() public {
-        manager = new EEZL2(1, address(this), false, address(this));
+        manager = new EEZL2(1, address(this), false, address(this), deployCrossChainProxyImplementation());
         aliceProxy = manager.createCrossChainProxy(alice, 0);
         bobProxy = manager.createCrossChainProxy(bob, 0);
         spenderProxy = manager.createCrossChainProxy(spender, 0);

@@ -3,6 +3,7 @@ pragma solidity 0.8.39;
 
 import {Script, console} from "forge-std/Script.sol";
 import {TransparentUpgradeableProxy} from "@openzeppelin/contracts/proxy/transparent/TransparentUpgradeableProxy.sol";
+import {deployCrossChainProxyImplementation} from "./CrossChainProxyDeployment.sol";
 import {EEZProxy} from "../src/proxy/EEZProxy.sol";
 import {EEZ} from "../src/EEZ.sol";
 import {Rollup} from "../src/rollupContract/Rollup.sol";
@@ -13,8 +14,10 @@ abstract contract DeploymentBase is Script {
 
     function _deployEEZ(address recovery, address upgradeOwner) internal returns (EEZ EEZContract) {
         require(recovery != address(0) && upgradeOwner != address(0), "Zero address");
-        EEZ implementation = new EEZ(recovery);
+        address proxyImplementation = deployCrossChainProxyImplementation();
+        EEZ implementation = new EEZ(recovery, proxyImplementation);
         EEZContract = EEZ(address(new EEZProxy(address(implementation), upgradeOwner)));
+        console.log("CROSS_CHAIN_PROXY_IMPLEMENTATION", proxyImplementation);
         console.log("EEZ_IMPLEMENTATION", address(implementation));
         console.log("EEZ_PROXY", address(EEZContract));
         console.log("EEZ_PROXY_ADMIN", _admin(address(EEZContract)));

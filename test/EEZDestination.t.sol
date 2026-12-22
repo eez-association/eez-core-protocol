@@ -2,6 +2,7 @@
 pragma solidity 0.8.39;
 
 import {Test} from "forge-std/Test.sol";
+import {deployCrossChainProxyImplementation} from "../deployment/CrossChainProxyDeployment.sol";
 import {EEZ} from "../src/EEZ.sol";
 import {EEZL2} from "../src/L2/EEZL2.sol";
 import {EEZBase} from "../src/base/EEZBase.sol";
@@ -17,7 +18,7 @@ interface IDestinationHarness {
 }
 
 contract L1DestinationHarness is EEZ {
-    constructor() EEZ(address(0xCAFE)) {}
+    constructor() EEZ(address(0xCAFE), deployCrossChainProxyImplementation()) {}
 
     function run(bytes calldata encodedCalls, bool staticEntry) external returns (bytes32) {
         L2ToL1Call[] memory calls = abi.decode(encodedCalls, (L2ToL1Call[]));
@@ -36,7 +37,7 @@ contract L1DestinationHarness is EEZ {
 }
 
 contract L2DestinationHarness is EEZL2 {
-    constructor() EEZL2(1, address(0xBEEF), false, address(0xCAFE)) {}
+    constructor() EEZL2(1, address(0xBEEF), false, address(0xCAFE), deployCrossChainProxyImplementation()) {}
 
     function run(bytes calldata encodedCalls, bool staticEntry) external returns (bytes32) {
         CrossChainCall[] memory calls = abi.decode(encodedCalls, (CrossChainCall[]));
@@ -80,7 +81,7 @@ abstract contract DestinationTestBase is Test {
         calls[0].sourceRollupId = 2;
         calls[0].targetAddress = destination;
         calls[0].isStatic = isStatic;
-        calls[0].data = abi.encodeCall(IEEZ.STATIC_CHECK_GAS, ());
+        calls[0].data = abi.encodeCall(IEEZ.RECOVERY_ADDRESS, ());
     }
 
     function testFuzz_RejectSelfBeforeDispatch(bool isStatic, uint64 callGas, uint96 value) public {
